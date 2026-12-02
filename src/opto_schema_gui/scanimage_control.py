@@ -1262,20 +1262,23 @@ class ScanImageControlWidget(QWidget):
                     raise ValueError(f"TIFF frame shape {image.shape} does not match {(line_count, p)}")
                 baseline = np.median(image, axis=1)
                 noise = np.maximum(1.0, 1.4826 * np.median(np.abs(image - baseline[:, None]), axis=1))
-                weights = np.maximum(0.0, image - baseline[:, None] - np.maximum(8 * noise, 100)[:, None])
+                # Use measured noise, rather than a fixed detector-count floor:
+                # real calibration TIFFs can have clearly visible bars below
+                # 30 counts (the old 100-count cutoff erased them entirely).
+                weights = np.maximum(0.0, image - baseline[:, None] - (4 * noise)[:, None])
                 mass = np.sum(weights, axis=1)
                 center = (weights @ (np.arange(p, dtype=float) + 0.5)) / np.maximum(mass, 1)
                 profiles = np.stack((np.mean(image[0::2], axis=0), np.mean(image[1::2], axis=0)))
                 profile = np.stack([np.convolve(row, np.ones(11) / 11, mode="valid") for row in profiles])
                 contrast = np.max(profile, axis=1) - np.median(profile, axis=1)
                 profile_noise = np.maximum(1.0, 1.4826 * np.median(np.abs(np.diff(profile, axis=1)), axis=1))
-                is_active = bool(np.all(contrast > np.maximum(30.0, 8 * profile_noise)))
+                is_active = bool(np.all(contrast > 8 * profile_noise))
                 active.append(is_active)
                 phase0.append(np.nan)
                 line_slope.append(np.nan)
                 if not is_active:
                     continue
-                valid_rows = (mass > 3000) & (center > 55) & (center < p - 55)
+                valid_rows = (mass > 8 * noise * np.sqrt(p)) & (center > 55) & (center < p - 55)
                 phase = np.interp(center, np.arange(p + 1, dtype=float), edges) - edges[p // 2]
                 reverse = np.logical_xor(bool(timing.get("reverseLineRead", False)), (np.arange(line_count) + 1) % 2 == 0)
                 phase[reverse] *= -1
@@ -1303,7 +1306,12 @@ class ScanImageControlWidget(QWidget):
         active = np.asarray(active, dtype=bool)
         valid = np.isfinite(phase0) & (relative >= 0)
         if np.count_nonzero(valid) < 2:
-            raise ValueError("Too few frames with an unclipped, parity-consistent strip")
+            raise ValueError(
+                f"Calibration TIFF: {np.count_nonzero(active)} of {len(active)} frames have detectable bars; "
+                f"{np.count_nonzero(valid)} pass the row/parity fit. "
+                "Check the saved channel and that this TIFF contains the displayed strip. "
+                "Bars must be visible on both scan directions and across the frame height."
+            )
         best = np.array([], dtype=int)
         for slot in np.unique(slots[valid]):
             indices = np.flatnonzero(valid & (slots == slot))
