@@ -1232,12 +1232,12 @@ class ScanImageControlWidget(QWidget):
             f"{runtime.path_config.hsi_variable}.hChannels.channelSave={channel_mask}; "
             f"{runtime.path_config.hsi_variable}.hScan2D.logFilePath={matlab_string(output_dir)}; "
             f"{runtime.path_config.hsi_variable}.hScan2D.logFileStem={matlab_string(stem)}; "
-            "disp('RASTER_CAL_GRAB'); "
-            f"{runtime.path_config.hsi_variable}.startGrab();"
+            "disp('RASTER_CAL_LOGGING_READY');"
         )
         with runtime.lock:
             lines = runtime.session.eval(command, timeout_s=runtime.path_config.command_timeout_s)
-        self.raster_calibration_ready.emit(path_name, {"stage": "grab_started", "lines": lines, "output_dir": output_dir, "stem": stem, "channels": channel_values})
+            grab_lines = runtime.session.queue_grab()
+        self.raster_calibration_ready.emit(path_name, {"stage": "grab_started", "lines": lines + grab_lines, "output_dir": output_dir, "stem": stem, "channels": channel_values})
 
     def _run_raster_calibration_once(self, path_name: str) -> None:
         """Run the complete center-strip calibration with one GUI action."""
