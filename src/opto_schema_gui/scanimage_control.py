@@ -1199,7 +1199,7 @@ class ScanImageControlWidget(QWidget):
         feedback = {key: value for key, value in result.items() if key != "calibrationScan"}
         self.raster_calibration_ready.emit(path_name, {"stage": "prepared", "status": feedback})
 
-    def _analyze_raster_calibration(self, path_name: str, tif_path: str, first_page: int, last_page: int, trigger_frame: int) -> None:
+    def _analyze_raster_calibration(self, path_name: str, tif_path: str, first_page: int, last_page: int, trigger_frame: int, *, publish: bool = True, store: bool = True) -> dict:
         timing = self._raster_calibration_timing.get(path_name)
         if not timing:
             raise ValueError("Prepare and arm the center-strip calibration first")
@@ -1218,12 +1218,16 @@ class ScanImageControlWidget(QWidget):
             f"cal.(key)=struct('offsetDeltaS',{float(fit['offsetDeltaS'])!r},'lineDeltaS',{float(fit['lineDeltaS'])!r},'frameDeltaS',{float(fit['frameDeltaS'])!r},'zoom',zoom); "
             "assignin('base','optoRasterCalibrationByZoom',cal); disp(['RASTER_CAL_FIT ' jsonencode(cal.(key))]);"
         )
-        with runtime.lock:
-            runtime.session.eval(command, timeout_s=max(runtime.path_config.command_timeout_s, 120))
-        self.raster_calibration_ready.emit(path_name, {
+        if store:
+            with runtime.lock:
+                runtime.session.eval(command, timeout_s=max(runtime.path_config.command_timeout_s, 120))
+        result = {
             "stage": "fit", "fit": fit, "timing": {key: value for key, value in timing.items() if key != "calibrationScan"},
             "tif_path": tif_path, "first_page": first_page, "last_page": last_page,
-        })
+        }
+        if publish:
+            self.raster_calibration_ready.emit(path_name, result)
+        return fit
 
     @staticmethod
     def _measure_raster_center_strip_python(
@@ -1359,6 +1363,7 @@ class ScanImageControlWidget(QWidget):
             "triggerSlot": int((trigger_frame - 1) % frames_per_volume + 1),
             "fitPlane": int(slots[best[0]]),
             "averagedVolumes": int(plane_counts[int(slots[best[0]])]),
+            "framesPerVolume": frames_per_volume,
             "analysisMode": "per_plane_volume_average",
             "fitFrames": [int(value) for value in frame_numbers[best]],
             "fitResidualS": float(np.sqrt(np.mean((phase0[best] - np.polyval(fit, relative[best])) ** 2))),
@@ -1385,8 +1390,8 @@ class ScanImageControlWidget(QWidget):
             grab_lines = runtime.session.queue_grab(allow_armed_raster=True)
         self.raster_calibration_ready.emit(path_name, {"stage": "grab_started", "lines": lines + grab_lines, "output_dir": output_dir, "stem": stem, "channels": channel_values})
 
-    def _run_raster_calibration_once(self, path_name: str) -> None:
-        """Run the complete center-strip calibration with one GUI action."""
+    def _acquire_raster_calibration_tif(self, path_name: str) -> tuple[str, int, int]:
+        """Acquire one logged center-strip TIFF and return its page range."""
         calibration_root = Path(r"V:\temp\raster_scan_calib")
         calibration_root.mkdir(parents=True, exist_ok=True)
         self._prepare_raster_calibration(path_name)
@@ -1445,7 +1450,35 @@ class ScanImageControlWidget(QWidget):
                     first_frame = int(match.group(1))
         except Exception:
             pass
+        return tif_path, last_page, first_frame
+
+    def _run_raster_calibration_once(self, path_name: str) -> None:
+        """Run one center-strip calibration at the current zoom."""
+        tif_path, last_page, first_frame = self._acquire_raster_calibration_tif(path_name)
         self._analyze_raster_calibration(path_name, tif_path, 1, last_page, first_frame)
+
+    def _run_raster_calibration_zoom_range(self, path_name: str, first_zoom: int, last_zoom: int) -> None:
+        """Calibrate each integer zoom, then acquire confirmation TIFFs."""
+        if first_zoom > last_zoom:
+            first_zoom, last_zoom = last_zoom, first_zoom
+        runtime = self._ensure_session(path_name)
+        root = Path(r"V:\temp\raster_scan_calib")
+        root.mkdir(parents=True, exist_ok=True)
+        results = []
+        for zoom in range(first_zoom, last_zoom + 1):
+            with runtime.lock:
+                runtime.session.eval(
+                    f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle'),'ScanImage must be idle before changing zoom.'); "
+                    f"{runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor={zoom};",
+                    timeout_s=runtime.path_config.command_timeout_s,
+                )
+            tif_path, last_page, first_frame = self._acquire_raster_calibration_tif(path_name)
+            fit = self._analyze_raster_calibration(path_name, tif_path, 1, last_page, first_frame, publish=False, store=True)
+            # PREP again now consumes the saved zoom-specific correction.
+            confirm_tif, confirm_last, confirm_first = self._acquire_raster_calibration_tif(path_name)
+            confirm_fit = self._analyze_raster_calibration(path_name, confirm_tif, 1, confirm_last, confirm_first, publish=False, store=False)
+            results.append({"zoom": zoom, "fit": fit, "confirmation": confirm_fit, "tif_path": tif_path, "confirmation_tif": confirm_tif})
+        self.raster_calibration_ready.emit(path_name, {"stage": "range_fit", "results": results})
 
     def _show_raster_daq_config(self, path_name: str, result: object) -> None:
         if not isinstance(result, dict):
@@ -1498,10 +1531,12 @@ class ScanImageControlWidget(QWidget):
         layout.addWidget(instructions)
         controls = QHBoxLayout()
         run_all = QPushButton("Run full calibration (one click)")
+        run_range = QPushButton("Calibrate zoom range…")
         prepare = QPushButton("Prepare + arm center strip")
         grab = QPushButton("Set logging + start Grab…")
         select = QPushButton("Analyze TIFF…")
         controls.addWidget(run_all)
+        controls.addWidget(run_range)
         controls.addWidget(prepare)
         controls.addWidget(grab)
         controls.addWidget(select)
@@ -1517,6 +1552,13 @@ class ScanImageControlWidget(QWidget):
             path_name, "prepare Raster center-strip calibration", self._prepare_raster_calibration))
         run_all.clicked.connect(lambda: self._spawn_action(
             path_name, "run full Raster center-strip calibration", self._run_raster_calibration_once))
+        def start_range():
+            first, ok1 = QInputDialog.getInt(dialog, "Zoom range", "First integer zoom:", 1, 1, 100)
+            if not ok1: return
+            last, ok2 = QInputDialog.getInt(dialog, "Zoom range", "Last integer zoom:", first, 1, 100)
+            if ok2:
+                self._spawn_action(path_name, f"calibrate Raster zooms {first}-{last}", lambda name: self._run_raster_calibration_zoom_range(name, first, last))
+        run_range.clicked.connect(start_range)
 
         def start_grab():
             calibration_root = Path(r"V:\temp\raster_scan_calib")
@@ -1585,6 +1627,37 @@ class ScanImageControlWidget(QWidget):
 
     def _show_raster_calibration_result(self, path_name: str, result: object) -> None:
         self.signals.log_message.emit(f"[{path_name}] Raster calibration: {json.dumps(result, default=str)}")
+        if isinstance(result, dict) and result.get("stage") == "range_fit":
+            results = result.get("results", [])
+            if not results:
+                return
+            dialog = QDialog(self)
+            dialog.setWindowTitle(f"Raster zoom calibration — {path_name}")
+            dialog.resize(1100, 750)
+            layout = QVBoxLayout(dialog)
+            text = QPlainTextEdit(); text.setReadOnly(True)
+            text.setPlainText("\n".join(
+                f"Zoom {item['zoom']}: measured {item['fit']['firstLineCenterDelayS']*1e6:+.3f} µs; "
+                f"confirmation {item['confirmation']['firstLineCenterDelayS']*1e6:+.3f} µs"
+                for item in results
+            ))
+            layout.addWidget(text)
+            figure = Figure(figsize=(11, 7), layout="constrained")
+            canvas = FigureCanvasQTAgg(figure); layout.addWidget(canvas, 1)
+            axes = np.asarray(figure.subplots(len(results), 2, squeeze=False))
+            for row, item in enumerate(results):
+                for col, key in enumerate(("tif_path", "confirmation_tif")):
+                    stack = np.asarray(tifffile.imread(item[key]), dtype=float)
+                    if stack.ndim == 2: stack = stack[None, ...]
+                    plane = int(item["fit"].get("fitPlane", 1))
+                    fpv = int(item["fit"].get("framesPerVolume", 1))
+                    pages = stack[plane - 1::fpv]
+                    axes[row, col].imshow(np.mean(pages, axis=0), cmap="gray")
+                    axes[row, col].set_title(f"Zoom {item['zoom']} — {'before' if col == 0 else 'corrected'}")
+                    axes[row, col].axis("off")
+            canvas.draw_idle(); dialog.show(); dialog.raise_(); dialog.activateWindow()
+            self._raster_calibration_result_dialog = dialog
+            return
         if not isinstance(result, dict) or result.get("stage") != "fit":
             return
         fit = result.get("fit", {})
