@@ -1,6 +1,15 @@
 # 2P_opto_tools
 Code related to optogenetics and holography experiments.
 
+## Raster stimulation (ScanImage 5.7 / MATLAB R2019b)
+
+The **Raster Stimulation** tab captures live scan geometry, edits checkerboard,
+stripe, central-strip or per-plane rectangular masks, and saves named designs
+beside the machine's launch scripts. bvGUI's existing `opto` feature can request
+the selected design using its raw `opto_command` UDP string; the **second number
+is the duration in seconds**. See [raster setup and protocol](docs/RASTER_STIMULATION.md)
+for the supplied R2019b configuration, launch instructions and validation limits.
+
 ## Experiment workflow
 
 ### Prepare in advance

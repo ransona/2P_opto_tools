@@ -57,6 +57,7 @@ from PyQt6.QtWidgets import (
 
 from .legacy_matlab_codec import build_ready_message, extract_legacy_command
 from .io import load_schema
+from .raster import RasterLibrary, opto_duration, raster_command, raster_result
 from .matlab_bridge import (
     ExperimentContext,
     MachineConfig,
@@ -260,6 +261,7 @@ class PathRuntime:
     path_config: PathConfig
     session: MatlabSession | None = None
     udp_listener: "UdpListener | None" = None
+    raster_listener: "UdpListener | None" = None
     status: str = "stopped"
     launched: bool = False
     session_lost: bool = False
@@ -1045,6 +1047,50 @@ class RepoVersionDialog(QDialog):
 
 
 class ScanImageControlWidget(QWidget):
+    raster_result_ready = pyqtSignal(str, str, object)
+
+    def raster_library(self, path_name):
+        return RasterLibrary(self._runtimes[path_name].path_config.directory / "raster_patterns.json")
+
+    def run_raster(self, path_name, action, design=None, duration=1.0):
+        if not self._runtimes[path_name].path_config.raster_enabled:
+            raise ValueError("Raster stimulation is not enabled for this path")
+        runtime = self._ensure_session(path_name)
+        with runtime.lock:
+            if runtime.session.simulated:
+                if action == "capture":
+                    result = dict(pixelsPerLine=512, linesPerFrame=512, framesPerVolume=5,
+                                  framePeriodS=0.0333, volumeDurationS=0.1665, simulated=True)
+                else:
+                    if design is not None:
+                        design.validate()
+                    result = dict(simulated=True, action=action, stimDurationS=duration,
+                                  pattern=design.pattern if design else None)
+            else:
+                result = raster_result(runtime.session.eval(
+                    raster_command(action, design, duration),
+                    timeout_s=runtime.path_config.command_timeout_s))
+            self.raster_result_ready.emit(path_name, action, result)
+            self.signals.log_message.emit(f"[{path_name}] raster {action}: {json.dumps(result)}")
+            return result
+
+    def _raster_udp(self, path_name, command, address, request_id=""):
+        def worker():
+            reply = dict(action="opto_stimulus", request_id=request_id)
+            try:
+                duration = opto_duration(command)
+                design = self.raster_library(path_name).selected()
+                # The UDP request itself is the start request. Manual Trigger
+                # simulation applies only to interactive PREP/ARM tests.
+                design.simulate_external_ttl = False
+                result = self.run_raster(path_name, "stimulate", design, duration)
+                reply.update(status="ready", duration_s=duration, raster=result)
+            except Exception as exc:
+                reply.update(status="error", error=str(exc))
+                self.signals.log_message.emit(f"[{path_name}] raster UDP error: {exc}")
+            self._send_json_reply(path_name, address, reply)
+        threading.Thread(target=worker, daemon=True).start()
+
     def __init__(
         self,
         schema_path_provider: Callable[[], Path | None],
@@ -4260,6 +4306,8 @@ class ScanImageControlWidget(QWidget):
             self.signals.log_message.emit(f"[online analysis] stop hook warning: {exc}")
         with runtime.lock:
             if runtime.session is not None:
+                if runtime.path_config.raster_enabled and not runtime.session.simulated:
+                    runtime.session.eval(raster_command("shutdown"), timeout_s=runtime.path_config.command_timeout_s)
                 runtime.session.stop()
                 runtime.session = None
             runtime.session_lost = False
@@ -4308,6 +4356,8 @@ class ScanImageControlWidget(QWidget):
                 ),
                 timeout_s=runtime.path_config.command_timeout_s,
             )
+            if runtime.path_config.workspace_transport == "udp":
+                lines.extend(runtime.session.queue_grab())
             runtime.last_context = context
             runtime.status = "acquiring"
             self.signals.path_status.emit(path_name, runtime.status)
@@ -5462,6 +5512,11 @@ class ScanImageControlWidget(QWidget):
         if not message:
             return
 
+        runtime = self._runtimes.get(path_name)
+        if runtime is not None and runtime.path_config.raster_enabled and "," in message:
+            self._raster_udp(path_name, message, address)
+            return
+
         command, exp_id = self._parse_plain_udp_command(message)
         if command in {"acquire", "start_acquisition", "grab", "gogo"}:
             exp_id = exp_id or self._current_exp_id()
@@ -5683,6 +5738,10 @@ class ScanImageControlWidget(QWidget):
         self.signals.path_udp_log.emit(path_name, udp_line)
 
         runtime = self._runtimes.get(path_name)
+        if action in {"opto_stimulus", "opto", "raster_stimulus"}:
+            self._raster_udp(path_name, str(message.get("opto_command", "")), address,
+                             str(message.get("request_id", "")))
+            return
         log_actions = {
             "list_log_files",
             "get_diagnostic_log",
@@ -7793,11 +7852,20 @@ class ScanImageControlWidget(QWidget):
                 signals=self.signals,
             )
             runtime.udp_listener.start()
+            raster_port = runtime.path_config.raster_listener_port
+            if runtime.path_config.raster_enabled and raster_port > 0 and raster_port != runtime.path_config.listener_port:
+                runtime.raster_listener = UdpListener(
+                    path_name=path_name, host=runtime.path_config.listener_host,
+                    port=raster_port, signals=self.signals)
+                runtime.raster_listener.start()
         self._refresh_path_listener_info(path_name)
 
     def _stop_listener(self, path_name: str) -> None:
         runtime = self._runtimes[path_name]
         with runtime.lock:
+            if runtime.raster_listener is not None:
+                runtime.raster_listener.stop()
+                runtime.raster_listener = None
             if runtime.udp_listener is None:
                 return
             runtime.udp_listener.stop()

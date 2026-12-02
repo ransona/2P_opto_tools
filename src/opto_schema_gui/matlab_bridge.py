@@ -72,6 +72,12 @@ class PathConfig:
     trial_waveform_start_trigger_edge: str
     trial_waveform_sample_rate_hz: float
     trial_waveform_pulse_width_ms: float
+    workspace_transport: str = "engine"
+    workspace_port: int = 5010
+    workspace_event_port: int = 5011
+    workspace_token_file: str = r"C:\temp\mlkey.txt"
+    raster_enabled: bool = False
+    raster_listener_port: int = 0
 
     @property
     def launch_script(self) -> Path:
@@ -136,6 +142,7 @@ class MatlabSession:
         self._launch_output_lock = threading.Lock()
         self.sim_sequence: list[int] = []
         self.sim_sequence_position = 1
+        self._udp_workspace = None
 
     def start(
         self,
@@ -144,7 +151,7 @@ class MatlabSession:
         status_callback: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> None:
-        if self.engine is not None or self.simulated:
+        if self.engine is not None or self.simulated or self._udp_workspace is not None:
             return
 
         if self.force_simulated:
@@ -152,6 +159,14 @@ class MatlabSession:
                 status_callback(f"Starting simulated MATLAB session for config {self.config.config_name}")
             self._start_simulated()
             self.started_with_launch = bool(startup_command and "run('launch.m')" in startup_command)
+            return
+
+        if self.config.workspace_transport == "udp":
+            from .workspace_udp import UdpWorkspace
+            workspace = UdpWorkspace(self.config)
+            self.attached = workspace.start(startup_command, status_callback, cancel_event)
+            self._udp_workspace = workspace
+            self.started_with_launch = not self.attached
             return
 
         if matlab_engine is None:
@@ -193,6 +208,10 @@ class MatlabSession:
         )
 
     def stop(self) -> None:
+        if self._udp_workspace is not None:
+            self._udp_workspace = None
+            self.attached = False
+            return
         if self.simulated:
             self.simulated = False
             return
@@ -204,9 +223,18 @@ class MatlabSession:
     def eval(self, command: str, timeout_s: float = 30.0) -> list[str]:
         if self.simulated:
             return self._simulate_eval(command)
+        if self._udp_workspace is not None:
+            return self._udp_workspace.eval(command, timeout_s)
         if self.engine is not None:
             return self._eval_via_engine(command, timeout_s)
         raise MatlabSessionError(f"MATLAB session '{self.config.name}' is not running.")
+
+    def queue_grab(self) -> list[str]:
+        if self.simulated:
+            return ["Simulated Grab requested through event listener"]
+        if self._udp_workspace is None:
+            raise MatlabSessionError("Event Grab requires the UDP workspace transport")
+        return self._udp_workspace.queue_grab()
 
     def _eval_via_engine(self, command: str, timeout_s: float) -> list[str]:
         assert self.engine is not None
@@ -922,7 +950,15 @@ def load_machine_config(repo_root: str | Path, machine_name: str, config_name: s
             ),
             trial_waveform_sample_rate_hz=_get_float(section, None, "trial_waveform_sample_rate_hz", 2_000_000.0),
             trial_waveform_pulse_width_ms=_get_float(section, None, "trial_waveform_pulse_width_ms", 10.0),
+            workspace_transport=_get_string(section, None, "workspace_transport", "engine").lower(),
+            workspace_port=_get_int(section, None, "workspace_port", 5010),
+            workspace_event_port=_get_int(section, None, "workspace_event_port", 5011),
+            workspace_token_file=_get_string(section, None, "workspace_token_file", r"C:\temp\mlkey.txt"),
+            raster_enabled=_get_bool(section, None, "raster_enabled", False),
+            raster_listener_port=_get_int(section, None, "raster_listener_port", 0),
         )
+        if paths[path_name].workspace_transport not in {"engine", "udp"}:
+            raise ValueError(f"Unsupported workspace_transport for {path_name}")
         _validate_path_scripts(paths[path_name])
 
     if not paths:

@@ -66,6 +66,7 @@ from .io import load_schema, save_schema
 from .models import SCHEMA_TIME_QUANTUM_S, CellSpec, ExperimentProject, Pattern, Sequence, SequenceStep
 from .matlab_bridge import autodetect_machine_name
 from .scanimage_control import ScanImageControlWidget
+from .raster_widget import RasterWidget
 
 
 @dataclass
@@ -3677,6 +3678,8 @@ class MainWindow(QMainWindow):
 
         self.main_tabs = QTabWidget()
         self.main_tabs.addTab(self.scanimage_control, "ScanImage Control")
+        self.raster_widget = RasterWidget(self.scanimage_control)
+        self.main_tabs.addTab(self.raster_widget, "Raster Stimulation")
         self.main_tabs.addTab(self.schema_splitter, "Stimulation Schema")
         self.main_tabs.addTab(self.online_activity_widget, "Online activity")
         self.main_tabs.addTab(self.diagnostics_widget, "Diagnostics")
