@@ -1232,6 +1232,7 @@ class ScanImageControlWidget(QWidget):
             f"{runtime.path_config.hsi_variable}.hChannels.channelSave={channel_mask}; "
             f"{runtime.path_config.hsi_variable}.hScan2D.logFilePath={matlab_string(output_dir)}; "
             f"{runtime.path_config.hsi_variable}.hScan2D.logFileStem={matlab_string(stem)}; "
+            f"try; {runtime.path_config.hsi_variable}.hStackManager.actualNumVolumes=max(1,photoStimVolumeController.requestedVolumes+1); catch; end; "
             "disp('RASTER_CAL_LOGGING_READY');"
         )
         with runtime.lock:
