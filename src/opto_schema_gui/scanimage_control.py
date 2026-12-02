@@ -1247,9 +1247,30 @@ class ScanImageControlWidget(QWidget):
         if not np.all(np.isfinite(edges)) or not np.all(np.diff(edges) > 0):
             raise ValueError("Invalid acquisition pixel mask")
         phase0, line_slope, active, frame_numbers = [], [], [], []
+        plane_sums, plane_counts = {}, {}
         with tifffile.TiffFile(tif_path) as reader:
             if last_page > len(reader.pages):
                 raise ValueError(f"TIFF has {len(reader.pages)} pages, but page {last_page} was requested")
+            # Average raw frames from repeated volumes for each plane before
+            # applying any intensity threshold or estimating bar centers.
+            for page_index in range(first_page - 1, last_page):
+                page = reader.pages[page_index]
+                match = re.search(r"(?m)^frameNumberAcquisition\s*=\s*(\d+)", page.description or "")
+                if not match:
+                    raise ValueError("Use the original logged ScanImage TIFF with frame metadata")
+                number = int(match.group(1))
+                if number < trigger_frame:
+                    continue
+                slot = (number - 1) % frames_per_volume + 1
+                image = np.asarray(page.asarray(), dtype=float)
+                if image.shape != (line_count, p):
+                    raise ValueError("TIFF dimensions do not match the timing snapshot")
+                if slot not in plane_sums:
+                    plane_sums[slot] = np.zeros_like(image)
+                    plane_counts[slot] = 0
+                plane_sums[slot] += image
+                plane_counts[slot] += 1
+            plane_averages = {slot: image / plane_counts[slot] for slot, image in plane_sums.items()}
             for page_index in range(first_page - 1, last_page):
                 page = reader.pages[page_index]
                 description = page.description or ""
@@ -1257,7 +1278,8 @@ class ScanImageControlWidget(QWidget):
                 if not match:
                     raise ValueError("Use the original logged ScanImage TIFF with frame metadata")
                 frame_numbers.append(int(match.group(1)))
-                image = np.asarray(page.asarray(), dtype=float)
+                slot = (frame_numbers[-1] - 1) % frames_per_volume + 1
+                image = plane_averages.get(slot, np.asarray(page.asarray(), dtype=float))
                 if image.shape != (line_count, p):
                     raise ValueError(f"TIFF frame shape {image.shape} does not match {(line_count, p)}")
                 baseline = np.median(image, axis=1)
@@ -1327,11 +1349,15 @@ class ScanImageControlWidget(QWidget):
         return {
             "firstLineCenterDelayS": first_line_delay,
             "offsetDeltaS": -first_line_delay,
-            "frameDeltaS": -float(fit[0]),
+            # Averaging volumes measures their mean offset; it cannot measure
+            # temporal frame drift. Do not infer drift from repeated averages.
+            "frameDeltaS": 0.0,
             "lineDeltaS": -float(np.median(line_slope[best])),
             "activeSlots": [int(value) for value in np.unique(slots[active & (relative >= 0)])],
             "triggerSlot": int((trigger_frame - 1) % frames_per_volume + 1),
             "fitPlane": int(slots[best[0]]),
+            "averagedVolumes": int(plane_counts[int(slots[best[0]])]),
+            "analysisMode": "per_plane_volume_average",
             "fitFrames": [int(value) for value in frame_numbers[best]],
             "fitResidualS": float(np.sqrt(np.mean((phase0[best] - np.polyval(fit, relative[best])) ** 2))),
         }
@@ -1567,7 +1593,8 @@ class ScanImageControlWidget(QWidget):
             f"First-line bar-center delay: {first_line_delay_us:+.3f} µs\n"
             f"Frame offset correction: {float(fit.get('offsetDeltaS', 0))*1e6:+.3f} µs\n"
             f"Analyzed plane: {fit.get('fitPlane', '?')} (TIFF acquisition frames {fit.get('fitFrames', [])})\n"
-            f"Frame correction: {float(fit.get('frameDeltaS', 0))*1e6:+.3f} µs\n"
+            f"Averaged volumes: {fit.get('averagedVolumes', '?')} per plane\n"
+            "Frame drift: not measured from volume averages\n"
             f"Line correction: {float(fit.get('lineDeltaS', 0))*1e9:+.3f} ns\n"
             f"Fit residual: {float(fit.get('fitResidualS', 0))*1e6:.3f} µs\n"
             "These corrections have been applied to the next Raster PREP."
