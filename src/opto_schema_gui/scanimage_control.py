@@ -1189,35 +1189,144 @@ class ScanImageControlWidget(QWidget):
         result = self.run_raster(path_name, "stimulate", design, 5.0)
         result = dict(result)
         result["calibrationZoom"] = scan.get("scanZoomFactor", "unknown")
+        # Keep the exact timing snapshot used to build the calibration waveform
+        # so the TIFF analysis can run locally in Python without re-reading or
+        # re-analyzing the data in MATLAB.
+        result["calibrationScan"] = scan
         self._raster_calibration_timing[path_name] = dict(result)
-        self.raster_calibration_ready.emit(path_name, {"stage": "prepared", "status": result})
+        feedback = {key: value for key, value in result.items() if key != "calibrationScan"}
+        self.raster_calibration_ready.emit(path_name, {"stage": "prepared", "status": feedback})
 
     def _analyze_raster_calibration(self, path_name: str, tif_path: str, first_page: int, last_page: int, trigger_frame: int) -> None:
-        runtime = self._ensure_session(path_name)
         timing = self._raster_calibration_timing.get(path_name)
         if not timing:
             raise ValueError("Prepare and arm the center-strip calibration first")
+        scan = timing.get("calibrationScan") or {}
+        fit = self._measure_raster_center_strip_python(
+            tif_path, first_page, last_page, trigger_frame, scan
+        )
+        # MATLAB remains the ScanImage execution environment, so publish only
+        # the compact fitted correction back into its workspace.  The image
+        # analysis itself is entirely Python-side.
+        runtime = self._ensure_session(path_name)
+        zoom = float(scan.get("scanZoomFactor", timing.get("calibrationZoom", 0)))
         command = (
-            f"t=capturePhotoStimVolumeTiming({runtime.path_config.hsi_variable}); "
-            f"fit=measurePhotoStimCenterStrip({matlab_string(tif_path)},[{int(first_page)} {int(last_page)}],{int(trigger_frame)},t); "
-            "zoom=t.scanZoomFactor; key=['z_' regexprep(num2str(zoom,'%.6g'),'[^0-9A-Za-z_]','_')]; "
+            f"zoom={zoom!r}; key=['z_' regexprep(num2str(zoom,'%.6g'),'[^0-9A-Za-z_]','_')]; "
             "if evalin('base','exist(''optoRasterCalibrationByZoom'',''var'')'), cal=evalin('base','optoRasterCalibrationByZoom'); else, cal=struct(); end; "
-            "cal.(key)=struct('offsetDeltaS',fit.offsetDeltaS,'lineDeltaS',fit.lineDeltaS,'frameDeltaS',fit.frameDeltaS,'zoom',zoom); "
-            "assignin('base','optoRasterCalibrationByZoom',cal); "
-            "disp(['RASTER_CAL_FIT ' jsonencode(fit)]);"
+            f"cal.(key)=struct('offsetDeltaS',{float(fit['offsetDeltaS'])!r},'lineDeltaS',{float(fit['lineDeltaS'])!r},'frameDeltaS',{float(fit['frameDeltaS'])!r},'zoom',zoom); "
+            "assignin('base','optoRasterCalibrationByZoom',cal); disp(['RASTER_CAL_FIT ' jsonencode(cal.(key))]);"
         )
         with runtime.lock:
-            lines = runtime.session.eval(command, timeout_s=max(runtime.path_config.command_timeout_s, 120))
-        fit = next(
-            (json.loads(line[len("RASTER_CAL_FIT "):]) for line in lines if line.startswith("RASTER_CAL_FIT ")),
-            None,
-        )
-        if fit is None:
-            raise MatlabSessionError("MATLAB did not return Raster calibration results")
+            runtime.session.eval(command, timeout_s=max(runtime.path_config.command_timeout_s, 120))
         self.raster_calibration_ready.emit(path_name, {
-            "stage": "fit", "fit": fit, "timing": timing,
+            "stage": "fit", "fit": fit, "timing": {key: value for key, value in timing.items() if key != "calibrationScan"},
             "tif_path": tif_path, "first_page": first_page, "last_page": last_page,
         })
+
+    @staticmethod
+    def _measure_raster_center_strip_python(
+        tif_path: str, first_page: int, last_page: int, trigger_frame: int, timing: dict
+    ) -> dict:
+        """Port measurePhotoStimCenterStrip.m to NumPy/tifffile."""
+        import re
+
+        if not bool(timing.get("bidirectional", False)) or bool(timing.get("mroiEnable", False)):
+            raise ValueError("Center-strip calibration requires full-field bidirectional acquisition")
+        first_page, last_page = int(first_page), int(last_page)
+        trigger_frame = int(trigger_frame)
+        if first_page < 1 or last_page < first_page or trigger_frame < 1:
+            raise ValueError("Invalid TIFF page range or trigger frame")
+        p = int(timing.get("pixelsPerLine", 0))
+        line_count = int(timing.get("linesPerFrame", 0))
+        frames_per_volume = int(timing.get("framesPerVolume", 0))
+        sample_rate_acq = float(timing.get("sampleRateAcq", 0))
+        mask = np.asarray(timing.get("acquisitionMask", []), dtype=float).reshape(-1)
+        if p <= 0 or line_count <= 0 or frames_per_volume <= 0 or sample_rate_acq <= 0 or mask.size != p:
+            raise ValueError("Calibration timing snapshot is missing acquisition geometry")
+        edges = np.concatenate(([0.0], np.cumsum(mask))) / sample_rate_acq
+        if not np.all(np.isfinite(edges)) or not np.all(np.diff(edges) > 0):
+            raise ValueError("Invalid acquisition pixel mask")
+        phase0, line_slope, active, frame_numbers = [], [], [], []
+        with tifffile.TiffFile(tif_path) as reader:
+            if last_page > len(reader.pages):
+                raise ValueError(f"TIFF has {len(reader.pages)} pages, but page {last_page} was requested")
+            for page_index in range(first_page - 1, last_page):
+                page = reader.pages[page_index]
+                description = page.description or ""
+                match = re.search(r"(?m)^frameNumberAcquisition\s*=\s*(\d+)", description)
+                if not match:
+                    raise ValueError("Use the original logged ScanImage TIFF with frame metadata")
+                frame_numbers.append(int(match.group(1)))
+                image = np.asarray(page.asarray(), dtype=float)
+                if image.shape != (line_count, p):
+                    raise ValueError(f"TIFF frame shape {image.shape} does not match {(line_count, p)}")
+                baseline = np.median(image, axis=1)
+                noise = np.maximum(1.0, 1.4826 * np.median(np.abs(image - baseline[:, None]), axis=1))
+                weights = np.maximum(0.0, image - baseline[:, None] - np.maximum(8 * noise, 100)[:, None])
+                mass = np.sum(weights, axis=1)
+                center = (weights @ (np.arange(p, dtype=float) + 0.5)) / np.maximum(mass, 1)
+                profiles = np.stack((np.mean(image[0::2], axis=0), np.mean(image[1::2], axis=0)))
+                profile = np.stack([np.convolve(row, np.ones(11) / 11, mode="valid") for row in profiles])
+                contrast = np.max(profile, axis=1) - np.median(profile, axis=1)
+                profile_noise = np.maximum(1.0, 1.4826 * np.median(np.abs(np.diff(profile, axis=1)), axis=1))
+                is_active = bool(np.all(contrast > np.maximum(30.0, 8 * profile_noise)))
+                active.append(is_active)
+                phase0.append(np.nan)
+                line_slope.append(np.nan)
+                if not is_active:
+                    continue
+                valid_rows = (mass > 3000) & (center > 55) & (center < p - 55)
+                phase = np.interp(center, np.arange(p + 1, dtype=float), edges) - edges[p // 2]
+                reverse = np.logical_xor(bool(timing.get("reverseLineRead", False)), (np.arange(line_count) + 1) % 2 == 0)
+                phase[reverse] *= -1
+                phase_blocks, row_blocks = [], []
+                for block in range(16):
+                    rows = np.arange((block * line_count) // 16, ((block + 1) * line_count) // 16)
+                    forward = phase[rows[valid_rows[rows] & ~reverse[rows]]]
+                    backward = phase[rows[valid_rows[rows] & reverse[rows]]]
+                    if forward.size < 4 or backward.size < 4 or abs(np.median(forward) - np.median(backward)) > 2e-6:
+                        continue
+                    phase_blocks.append((np.median(forward) + np.median(backward)) / 2)
+                    row_blocks.append(float(np.mean(rows)))
+                if len(phase_blocks) < 12:
+                    continue
+                line_fit = np.polyfit(row_blocks, phase_blocks, 1)
+                line_slope[-1] = float(line_fit[0])
+                phase0[-1] = float(line_fit[1])
+        frame_numbers = np.asarray(frame_numbers, dtype=int)
+        if frame_numbers.size > 1 and not np.all(np.diff(frame_numbers) == 1):
+            raise ValueError("Select consecutive pages from one logged channel")
+        relative = frame_numbers - trigger_frame
+        slots = np.mod(frame_numbers - 1, frames_per_volume) + 1
+        phase0 = np.asarray(phase0, dtype=float)
+        line_slope = np.asarray(line_slope, dtype=float)
+        active = np.asarray(active, dtype=bool)
+        valid = np.isfinite(phase0) & (relative >= 0)
+        if np.count_nonzero(valid) < 2:
+            raise ValueError("Too few frames with an unclipped, parity-consistent strip")
+        best = np.array([], dtype=int)
+        for slot in np.unique(slots[valid]):
+            indices = np.flatnonzero(valid & (slots == slot))
+            boundaries = np.r_[0, np.flatnonzero((np.diff(relative[indices]) != frames_per_volume) | (np.abs(np.diff(phase0[indices])) > 10e-6)) + 1, indices.size]
+            for start, stop in zip(boundaries[:-1], boundaries[1:]):
+                run = indices[start:stop]
+                if run.size > best.size:
+                    best = run
+        if best.size < 3:
+            raise ValueError("Need three consecutive visible volumes on the same plane")
+        fit = np.polyfit(relative[best], phase0[best], 1)
+        first_line_delay = float(fit[1])
+        return {
+            "firstLineCenterDelayS": first_line_delay,
+            "offsetDeltaS": -first_line_delay,
+            "frameDeltaS": -float(fit[0]),
+            "lineDeltaS": -float(np.median(line_slope[best])),
+            "activeSlots": [int(value) for value in np.unique(slots[active & (relative >= 0)])],
+            "triggerSlot": int((trigger_frame - 1) % frames_per_volume + 1),
+            "fitPlane": int(slots[best[0]]),
+            "fitFrames": [int(value) for value in frame_numbers[best]],
+            "fitResidualS": float(np.sqrt(np.mean((phase0[best] - np.polyval(fit, relative[best])) ** 2))),
+        }
 
     def _start_raster_calibration_grab(self, path_name: str, output_dir: str, stem: str, channels: str) -> None:
         runtime = self._ensure_session(path_name)
@@ -1449,6 +1558,7 @@ class ScanImageControlWidget(QWidget):
         summary = (
             f"First-line bar-center delay: {first_line_delay_us:+.3f} µs\n"
             f"Frame offset correction: {float(fit.get('offsetDeltaS', 0))*1e6:+.3f} µs\n"
+            f"Analyzed plane: {fit.get('fitPlane', '?')} (TIFF acquisition frames {fit.get('fitFrames', [])})\n"
             f"Frame correction: {float(fit.get('frameDeltaS', 0))*1e6:+.3f} µs\n"
             f"Line correction: {float(fit.get('lineDeltaS', 0))*1e9:+.3f} ns\n"
             f"Fit residual: {float(fit.get('fitResidualS', 0))*1e6:.3f} µs\n"
@@ -1474,7 +1584,7 @@ class ScanImageControlWidget(QWidget):
             axes = figure.subplots(max(1, len(indices)), 1, squeeze=False).ravel()
             for axis, index in zip(axes, indices):
                 axis.imshow(pages[index], cmap="gray")
-                axis.set_title(f"TIFF page {first + index + 1} — corrected calibration evidence")
+                axis.set_title(f"TIFF page {first + index + 1} — original calibration capture")
                 axis.set_axis_off()
             canvas.draw_idle()
             close = QPushButton("Close")
