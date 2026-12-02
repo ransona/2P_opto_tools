@@ -19,17 +19,11 @@ switch action
         timing=capturePhotoStimVolumeTiming(hSI);
         assert(isfield(options,'scanBasis'),'Raster schema has no associated scan configuration.');
         validateRasterScanBinding(options.scanBasis,timing);
-        % ScanImage's automatic line-alignment correction is expressed by
-        % hScan2D.linePhase (seconds).  The schema offset is an additional
-        % user timing adjustment, so apply both corrections to the waveform
-        % start rather than silently ignoring the live ScanImage phase.
-        scanPhaseCorrectionS=0;
-        if isfield(timing,'linePhase') && isnumeric(timing.linePhase) && ...
-                isscalar(timing.linePhase) && isfinite(timing.linePhase)
-            scanPhaseCorrectionS=double(timing.linePhase);
-        end
-        options.frameStartOffsetS=options.frameStartOffsetS+scanPhaseCorrectionS;
-        options.scanPhaseCorrectionS=scanPhaseCorrectionS;
+        % Do not automatically add ScanImage's live linePhase here.  The
+        % correct frame delay is zoom-dependent and is established explicitly
+        % by the Raster calibration workflow, then stored per zoom.  Keeping
+        % this zero makes the schema timing offset the reproducible baseline.
+        options.scanPhaseCorrectionS=0;
         calibrationOffsetS=0;
         calibrationLineS=0;
         calibrationZoomKey=['z_' regexprep(num2str(timing.scanZoomFactor,'%.6g'),'[^0-9A-Za-z_]','_')];
