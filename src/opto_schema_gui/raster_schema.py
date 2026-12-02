@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import tempfile
+import configparser
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -75,6 +76,16 @@ SCAN_FIELDS = (
 )
 
 
+def configured_raster_timing_offset_us() -> float:
+    """Read the default for new raster schemas from the repository config."""
+    config = configparser.ConfigParser()
+    config.read(Path(__file__).resolve().parents[2] / "config.ini")
+    try:
+        return config.getfloat("raster", "timing_offset_us", fallback=-9.95)
+    except (ValueError, TypeError):
+        return -9.95
+
+
 def validate_scan_binding(basis, current):
     if (
         not basis
@@ -119,7 +130,7 @@ class RasterSchema:
     name: str = "Raster stimulus schema"
     mouse_id: str = "TEST"
     common_schema: bool = False
-    offset_us: float = 0.0
+    offset_us: float = field(default_factory=configured_raster_timing_offset_us)
     aom_delay_us: float = 1.0
     scan_config: dict = field(default_factory=dict)
     selected_pattern: str = "checkerboard_100"
