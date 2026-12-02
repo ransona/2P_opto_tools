@@ -29,7 +29,7 @@ def _existing_gui() -> bool:
 
 
 def _raise_existing_gui() -> None:
-    payload = json.dumps({"action": "show_window"}).encode("utf-8")
+    payload = json.dumps({"action": "invoke", "command": "show_window"}).encode("utf-8")
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
         client.sendto(payload, (CONTROL_HOST, CONTROL_PORT))
 
