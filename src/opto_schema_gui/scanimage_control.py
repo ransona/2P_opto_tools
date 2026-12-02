@@ -1187,6 +1187,8 @@ class ScanImageControlWidget(QWidget):
             external_trigger_enabled=False,
         )
         result = self.run_raster(path_name, "stimulate", design, 5.0)
+        result = dict(result)
+        result["calibrationZoom"] = scan.get("scanZoomFactor", "unknown")
         self._raster_calibration_timing[path_name] = dict(result)
         self.raster_calibration_ready.emit(path_name, {"stage": "prepared", "status": result})
 
@@ -1198,8 +1200,10 @@ class ScanImageControlWidget(QWidget):
         command = (
             f"t=capturePhotoStimVolumeTiming({runtime.path_config.hsi_variable}); "
             f"fit=measurePhotoStimCenterStrip({matlab_string(tif_path)},[{int(first_page)} {int(last_page)}],{int(trigger_frame)},t); "
-            "assignin('base','optoRasterCalibrationOffsetS',fit.offsetDeltaS); "
-            "assignin('base','optoRasterCalibrationLinePeriodS',fit.lineDeltaS); "
+            "zoom=t.scanZoomFactor; key=['z_' regexprep(num2str(zoom,'%.6g'),'[^0-9A-Za-z_]','_')]; "
+            "if evalin('base','exist(''optoRasterCalibrationByZoom'',''var'')'), cal=evalin('base','optoRasterCalibrationByZoom'); else, cal=struct(); end; "
+            "cal.(key)=struct('offsetDeltaS',fit.offsetDeltaS,'lineDeltaS',fit.lineDeltaS,'frameDeltaS',fit.frameDeltaS,'zoom',zoom); "
+            "assignin('base','optoRasterCalibrationByZoom',cal); "
             "disp(['RASTER_CAL_FIT ' jsonencode(fit)]);"
         )
         with runtime.lock:
@@ -1214,6 +1218,26 @@ class ScanImageControlWidget(QWidget):
             "stage": "fit", "fit": fit, "timing": timing,
             "tif_path": tif_path, "first_page": first_page, "last_page": last_page,
         })
+
+    def _start_raster_calibration_grab(self, path_name: str, output_dir: str, stem: str, channels: str) -> None:
+        runtime = self._ensure_session(path_name)
+        channel_values = [int(value.strip()) for value in channels.split(",") if value.strip()]
+        if not channel_values or any(value < 1 for value in channel_values):
+            raise ValueError("Enter saved channel numbers as a comma-separated list, e.g. 1")
+        channel_mask = "[" + " ".join("true" if value in channel_values else "false" for value in range(1, max(channel_values) + 1)) + "]"
+        command = (
+            f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle'),'ScanImage must be idle before calibration Grab.'); "
+            f"if exist({matlab_string(output_dir)},'dir')~=7, mkdir({matlab_string(output_dir)}); end; "
+            f"{runtime.path_config.hsi_variable}.hChannels.loggingEnable=true; "
+            f"{runtime.path_config.hsi_variable}.hChannels.channelSave={channel_mask}; "
+            f"{runtime.path_config.hsi_variable}.hScan2D.logFilePath={matlab_string(output_dir)}; "
+            f"{runtime.path_config.hsi_variable}.hScan2D.logFileStem={matlab_string(stem)}; "
+            f"disp(['RASTER_CAL_GRAB ' jsonencode(struct(''zoom'',{runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor,''channels'',find({runtime.path_config.hsi_variable}.hChannels.channelSave))) ]); "
+            f"{runtime.path_config.hsi_variable}.startGrab();"
+        )
+        with runtime.lock:
+            lines = runtime.session.eval(command, timeout_s=runtime.path_config.command_timeout_s)
+        self.raster_calibration_ready.emit(path_name, {"stage": "grab_started", "lines": lines, "output_dir": output_dir, "stem": stem, "channels": channel_values})
 
     def _show_raster_daq_config(self, path_name: str, result: object) -> None:
         if not isinstance(result, dict):
@@ -1266,8 +1290,10 @@ class ScanImageControlWidget(QWidget):
         layout.addWidget(instructions)
         controls = QHBoxLayout()
         prepare = QPushButton("Prepare + arm center strip")
+        grab = QPushButton("Set logging + start Grab…")
         select = QPushButton("Analyze TIFF…")
         controls.addWidget(prepare)
+        controls.addWidget(grab)
         controls.addWidget(select)
         layout.addLayout(controls)
         output = QPlainTextEdit()
@@ -1276,11 +1302,42 @@ class ScanImageControlWidget(QWidget):
         close = QPushButton("Close")
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
+        capture_info = {"directory": "", "stem": ""}
         prepare.clicked.connect(lambda: self._spawn_action(
             path_name, "prepare Raster center-strip calibration", self._prepare_raster_calibration))
 
+        def start_grab():
+            output_dir = QFileDialog.getExistingDirectory(dialog, "Calibration TIFF output folder")
+            if not output_dir:
+                return
+            stem, ok1 = QInputDialog.getText(dialog, "Calibration filename", "TIFF filename stem:", text="raster_calibration")
+            if not ok1 or not stem.strip():
+                return
+            channels, ok2 = QInputDialog.getText(dialog, "Saved channels", "Channel numbers to save (comma-separated):", text="1")
+            if not ok2:
+                return
+            capture_info.update(directory=output_dir, stem=stem.strip())
+            self._spawn_action(
+                path_name,
+                "configure logging and start Raster calibration Grab",
+                lambda name: self._start_raster_calibration_grab(name, output_dir, stem.strip(), channels),
+            )
+
+        grab.clicked.connect(start_grab)
+
         def analyze():
-            tif, _ = QFileDialog.getOpenFileName(dialog, "Select original ScanImage TIFF", "", "TIFF files (*.tif *.tiff)")
+            tif = ""
+            if capture_info["directory"]:
+                candidates = sorted(
+                    [*Path(capture_info["directory"]).glob(capture_info["stem"] + "*.tif"),
+                     *Path(capture_info["directory"]).glob(capture_info["stem"] + "*.tiff")],
+                    key=lambda item: item.stat().st_mtime,
+                    reverse=True,
+                )
+                if candidates:
+                    tif = str(candidates[0])
+            if not tif:
+                tif, _ = QFileDialog.getOpenFileName(dialog, "Select original ScanImage TIFF", "", "TIFF files (*.tif *.tiff)")
             if not tif:
                 return
             first, ok1 = QInputDialog.getInt(dialog, "First TIFF page", "First page:", 1, 1, 100000)

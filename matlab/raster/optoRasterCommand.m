@@ -32,11 +32,13 @@ switch action
         options.scanPhaseCorrectionS=scanPhaseCorrectionS;
         calibrationOffsetS=0;
         calibrationLineS=0;
-        if evalin('base','exist(''optoRasterCalibrationOffsetS'',''var'')')
-            calibrationOffsetS=evalin('base','optoRasterCalibrationOffsetS');
-        end
-        if evalin('base','exist(''optoRasterCalibrationLinePeriodS'',''var'')')
-            calibrationLineS=evalin('base','optoRasterCalibrationLinePeriodS');
+        calibrationZoomKey=['z_' regexprep(num2str(timing.scanZoomFactor,'%.6g'),'[^0-9A-Za-z_]','_')];
+        if evalin('base','exist(''optoRasterCalibrationByZoom'',''var'')')
+            calibrationByZoom=evalin('base','optoRasterCalibrationByZoom');
+            if isfield(calibrationByZoom,calibrationZoomKey)
+                calibrationOffsetS=calibrationByZoom.(calibrationZoomKey).offsetDeltaS;
+                calibrationLineS=calibrationByZoom.(calibrationZoomKey).lineDeltaS;
+            end
         end
         if isfinite(calibrationOffsetS), options.frameStartOffsetS=options.frameStartOffsetS+calibrationOffsetS; end
         if isfinite(calibrationLineS), options.linePeriodCorrectionS=calibrationLineS; end
