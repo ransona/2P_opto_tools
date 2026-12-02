@@ -1220,7 +1220,9 @@ class ScanImageControlWidget(QWidget):
         command = (
             f"zoom={zoom!r}; key=['z_' regexprep(num2str(zoom,'%.6g'),'[^0-9A-Za-z_]','_')]; "
             "if evalin('base','exist(''optoRasterCalibrationByZoom'',''var'')'), cal=evalin('base','optoRasterCalibrationByZoom'); else, cal=struct(); end; "
-            f"cal.(key)=struct('offsetDeltaS',{float(fit['offsetDeltaS'])!r},'lineDeltaS',{float(fit['lineDeltaS'])!r},'frameDeltaS',{float(fit['frameDeltaS'])!r},'zoom',zoom); "
+            "previousOffset=0; if isfield(cal,key) && isfield(cal.(key),'offsetDeltaS'), previousOffset=cal.(key).offsetDeltaS; end; "
+            f"totalOffset=previousOffset+{float(fit['offsetDeltaS'])!r}; "
+            "cal.(key)=struct('offsetDeltaS',totalOffset,'lineDeltaS',0,'frameDeltaS',0,'zoom',zoom); "
             "assignin('base','optoRasterCalibrationByZoom',cal); disp(['RASTER_CAL_FIT ' jsonencode(cal.(key))]);"
         )
         if store:
@@ -1460,7 +1462,11 @@ class ScanImageControlWidget(QWidget):
             with runtime.lock:
                 runtime.session.eval(
                     f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle'),'ScanImage must be idle before changing zoom.'); "
-                    f"{runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor={zoom};",
+                    f"{runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor={zoom}; "
+                    f"if evalin('base','exist(''optoRasterCalibrationByZoom'',''var'')'), cal=evalin('base','optoRasterCalibrationByZoom'); else, cal=struct(); end; "
+                    f"key=['z_' regexprep(num2str({zoom},'%.6g'),'[^0-9A-Za-z_]','_')]; "
+                    "cal.(key)=struct('offsetDeltaS',0,'lineDeltaS',0,'frameDeltaS',0,'zoom',double(" + str(zoom) + ")); "
+                    "assignin('base','optoRasterCalibrationByZoom',cal);",
                     timeout_s=runtime.path_config.command_timeout_s,
                 )
             tif_path, last_page, first_frame = self._acquire_raster_calibration_tif(path_name)
