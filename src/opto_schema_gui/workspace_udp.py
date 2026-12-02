@@ -20,7 +20,7 @@ class UdpWorkspace:
         self.config = config
         self.process = None
 
-    def queue_grab(self):
+    def queue_grab(self, allow_armed_raster: bool = False):
         token = Path(self.config.workspace_token_file).read_text().strip()
         raster = getattr(self.config, "raster_enabled", False)
         if raster:
@@ -30,7 +30,10 @@ class UdpWorkspace:
             # new Grab when the controller already exists. Do not construct a
             # controller here: ordinary imaging Grabs must remain independent
             # of Raster stimulation.
-            command = (
+            if allow_armed_raster:
+                command = "NOWAIT hSI.startGrab; optoGuiGrabStartReturned=true;"
+            else:
+                command = (
                 "NOWAIT if exist('photoStimVolumeController','var') && "
                 "~isempty(photoStimVolumeController) && "
                 "isvalid(photoStimVolumeController), "
@@ -39,7 +42,7 @@ class UdpWorkspace:
                 "photoStimVolumeController.resetVolumeCounter(); "
                 "optoGuiRasterCounterReset=true; end; "
                 "hSI.startGrab; optoGuiGrabStartReturned=true;"
-            )
+                )
         else:
             command = "GRAB"
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:

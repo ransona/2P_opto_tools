@@ -1236,7 +1236,7 @@ class ScanImageControlWidget(QWidget):
         )
         with runtime.lock:
             lines = runtime.session.eval(command, timeout_s=runtime.path_config.command_timeout_s)
-            grab_lines = runtime.session.queue_grab()
+            grab_lines = runtime.session.queue_grab(allow_armed_raster=True)
         self.raster_calibration_ready.emit(path_name, {"stage": "grab_started", "lines": lines + grab_lines, "output_dir": output_dir, "stem": stem, "channels": channel_values})
 
     def _run_raster_calibration_once(self, path_name: str) -> None:
