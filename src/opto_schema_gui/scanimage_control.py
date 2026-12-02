@@ -25,6 +25,7 @@ from typing import Callable
 
 import yaml
 import numpy as np
+import tifffile
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import (
@@ -39,6 +40,7 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -1056,6 +1058,7 @@ class ScanImageControlWidget(QWidget):
     raster_result_ready = pyqtSignal(str, str, object)
     raster_frames_ready = pyqtSignal(str, object)
     raster_daq_status_ready = pyqtSignal(str, object)
+    raster_calibration_ready = pyqtSignal(str, object)
     raster_udp_message = pyqtSignal(str, bytes, tuple)
 
     def raster_library(self, path_name):
@@ -1166,6 +1169,52 @@ class ScanImageControlWidget(QWidget):
         result = self.run_raster(path_name, "status")
         self.raster_daq_status_ready.emit(path_name, result)
 
+    def _prepare_raster_calibration(self, path_name: str) -> None:
+        runtime = self._ensure_session(path_name)
+        scan = runtime.raster_simulation.scan_config if runtime.session.simulated else {}
+        if not scan:
+            lines = runtime.session.eval(
+                f"disp(['RASTER_CAL_SCAN ' jsonencode(capturePhotoStimVolumeTiming({runtime.path_config.hsi_variable}))]);",
+                timeout_s=runtime.path_config.command_timeout_s,
+            )
+            scan = next(
+                (json.loads(line[len("RASTER_CAL_SCAN "):]) for line in lines if line.startswith("RASTER_CAL_SCAN ")),
+                {},
+            )
+        design = RasterDesign(
+            pattern="center_strip_frames_1_3_5",
+            scan=scan,
+            external_trigger_enabled=False,
+        )
+        result = self.run_raster(path_name, "stimulate", design, 5.0)
+        self._raster_calibration_timing[path_name] = dict(result)
+        self.raster_calibration_ready.emit(path_name, {"stage": "prepared", "status": result})
+
+    def _analyze_raster_calibration(self, path_name: str, tif_path: str, first_page: int, last_page: int, trigger_frame: int) -> None:
+        runtime = self._ensure_session(path_name)
+        timing = self._raster_calibration_timing.get(path_name)
+        if not timing:
+            raise ValueError("Prepare and arm the center-strip calibration first")
+        command = (
+            f"t=capturePhotoStimVolumeTiming({runtime.path_config.hsi_variable}); "
+            f"fit=measurePhotoStimCenterStrip({matlab_string(tif_path)},[{int(first_page)} {int(last_page)}],{int(trigger_frame)},t); "
+            "assignin('base','optoRasterCalibrationOffsetS',fit.offsetDeltaS); "
+            "assignin('base','optoRasterCalibrationLinePeriodS',fit.lineDeltaS); "
+            "disp(['RASTER_CAL_FIT ' jsonencode(fit)]);"
+        )
+        with runtime.lock:
+            lines = runtime.session.eval(command, timeout_s=max(runtime.path_config.command_timeout_s, 120))
+        fit = next(
+            (json.loads(line[len("RASTER_CAL_FIT "):]) for line in lines if line.startswith("RASTER_CAL_FIT ")),
+            None,
+        )
+        if fit is None:
+            raise MatlabSessionError("MATLAB did not return Raster calibration results")
+        self.raster_calibration_ready.emit(path_name, {
+            "stage": "fit", "fit": fit, "timing": timing,
+            "tif_path": tif_path, "first_page": first_page, "last_page": last_page,
+        })
+
     def _show_raster_daq_config(self, path_name: str, result: object) -> None:
         if not isinstance(result, dict):
             result = {"status": result}
@@ -1188,6 +1237,7 @@ class ScanImageControlWidget(QWidget):
         text.setPlainText(json.dumps(result, indent=2, sort_keys=True, default=str))
         layout.addWidget(text)
         buttons = QDialogButtonBox()
+        calibrate = buttons.addButton("Calibrate center-strip timing…", QDialogButtonBox.ButtonRole.ActionRole)
         save = buttons.addButton("Save settings", QDialogButtonBox.ButtonRole.AcceptRole)
         close = buttons.addButton(QDialogButtonBox.StandardButton.Close)
         save.clicked.connect(
@@ -1196,11 +1246,108 @@ class ScanImageControlWidget(QWidget):
             )
         )
         close.clicked.connect(dialog.reject)
+        calibrate.clicked.connect(lambda: self._open_raster_calibration_dialog(path_name))
         layout.addWidget(buttons)
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
         self._raster_daq_dialog = dialog
+
+    def _open_raster_calibration_dialog(self, path_name: str) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Raster timing calibration — {path_name}")
+        dialog.resize(700, 500)
+        layout = QVBoxLayout(dialog)
+        instructions = QLabel(
+            "Use a uniform fluorescent target with ScanImage logging enabled. "
+            "Prepare and arm the center strip, acquire a short logged Grab, then select the original single-channel TIFF."
+        )
+        instructions.setWordWrap(True)
+        layout.addWidget(instructions)
+        controls = QHBoxLayout()
+        prepare = QPushButton("Prepare + arm center strip")
+        select = QPushButton("Analyze TIFF…")
+        controls.addWidget(prepare)
+        controls.addWidget(select)
+        layout.addLayout(controls)
+        output = QPlainTextEdit()
+        output.setReadOnly(True)
+        layout.addWidget(output, 1)
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        prepare.clicked.connect(lambda: self._spawn_action(
+            path_name, "prepare Raster center-strip calibration", self._prepare_raster_calibration))
+
+        def analyze():
+            tif, _ = QFileDialog.getOpenFileName(dialog, "Select original ScanImage TIFF", "", "TIFF files (*.tif *.tiff)")
+            if not tif:
+                return
+            first, ok1 = QInputDialog.getInt(dialog, "First TIFF page", "First page:", 1, 1, 100000)
+            if not ok1:
+                return
+            last, ok2 = QInputDialog.getInt(dialog, "Last TIFF page", "Last page:", first + 20, first, 100000)
+            if not ok2:
+                return
+            trigger, ok3 = QInputDialog.getInt(dialog, "Trigger frame", "Acquired frame at DO start edge:", 1, 1, 100000000)
+            if not ok3:
+                return
+            self._spawn_action(path_name, "analyze Raster center-strip calibration", lambda name: self._analyze_raster_calibration(name, tif, first, last, trigger))
+
+        select.clicked.connect(analyze)
+        self.raster_calibration_ready.connect(
+            lambda name, result: output.appendPlainText(json.dumps(result, indent=2, default=str))
+            if name == path_name else None
+        )
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        self._raster_calibration_dialog = dialog
+
+    def _show_raster_calibration_result(self, path_name: str, result: object) -> None:
+        self.signals.log_message.emit(f"[{path_name}] Raster calibration: {json.dumps(result, default=str)}")
+        if not isinstance(result, dict) or result.get("stage") != "fit":
+            return
+        fit = result.get("fit", {})
+        summary = (
+            f"Offset correction: {float(fit.get('offsetDeltaS', 0))*1e6:+.3f} µs\n"
+            f"Frame correction: {float(fit.get('frameDeltaS', 0))*1e6:+.3f} µs\n"
+            f"Line correction: {float(fit.get('lineDeltaS', 0))*1e9:+.3f} ns\n"
+            f"Fit residual: {float(fit.get('fitResidualS', 0))*1e6:.3f} µs\n"
+            "These corrections have been applied to the next Raster PREP."
+        )
+        try:
+            stack = tifffile.imread(str(result["tif_path"]))
+            stack = np.asarray(stack)
+            if stack.ndim == 2:
+                stack = stack[None, ...]
+            first = max(1, int(result.get("first_page", 1))) - 1
+            last = min(stack.shape[0], int(result.get("last_page", stack.shape[0])))
+            pages = stack[first:last]
+            indices = np.linspace(0, len(pages) - 1, min(6, len(pages))).astype(int) if len(pages) else []
+            dialog = QDialog(self)
+            dialog.setWindowTitle(f"Raster calibration result — {path_name}")
+            dialog.resize(900, 700)
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(QLabel(summary))
+            figure = Figure(figsize=(10, 6), layout="constrained")
+            canvas = FigureCanvasQTAgg(figure)
+            layout.addWidget(canvas, 1)
+            axes = figure.subplots(max(1, len(indices)), 1, squeeze=False).ravel()
+            for axis, index in zip(axes, indices):
+                axis.imshow(pages[index], cmap="gray")
+                axis.set_title(f"TIFF page {first + index + 1} — corrected calibration evidence")
+                axis.set_axis_off()
+            canvas.draw_idle()
+            close = QPushButton("Close")
+            close.clicked.connect(dialog.accept)
+            layout.addWidget(close)
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+            self._raster_calibration_result_dialog = dialog
+        except Exception as exc:
+            self.signals.log_message.emit(f"[{path_name}] Raster calibration image preview unavailable: {exc}")
 
     def _save_raster_trigger_settings(self, external: bool, source: str, dialog: QDialog) -> None:
         config_path = self.repo_root / "config.ini"
@@ -1324,6 +1471,7 @@ class ScanImageControlWidget(QWidget):
         self.signals.udp_message.connect(self._handle_udp_message)
         self.raster_udp_message.connect(self._handle_raster_udp_message)
         self.raster_daq_status_ready.connect(self._show_raster_daq_config)
+        self.raster_calibration_ready.connect(self._show_raster_calibration_result)
         self.signals.remote_prompt_response.connect(self._handle_remote_prompt_response)
         self.signals.matlab_session_lost.connect(self._show_matlab_session_lost_prompt)
         self.signals.show_connecting_dialog.connect(self._show_connecting_dialog)
@@ -1334,6 +1482,7 @@ class ScanImageControlWidget(QWidget):
         self.signals.update_finished.connect(self._finish_update_and_restart)
         self.machine_config: MachineConfig | None = None
         self._runtimes: dict[str, PathRuntime] = {}
+        self._raster_calibration_timing: dict[str, dict[str, object]] = {}
         self._path_tabs: dict[str, PathTabWidgets] = {}
         self._connect_dialogs: dict[str, MatlabConnectDialog] = {}
         self._update_progress_dialog: UpdateProgressDialog | None = None

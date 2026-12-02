@@ -5,7 +5,8 @@ function [waveform, timing] = buildPhotoStimResonantTTL(hSI, options)
 if nargin < 2 || isempty(options), options = struct(); end
 defaults = struct('offGuardS',0.010,'lineBlockSize',10,'everyNthVolume',1, ...
     'recordVolumes',1,'pattern','stripes','checkerSizePixels',100, ...
-    'frameStartOffsetS',0,'aomOpticalDelayS',1e-6,'triggerSlot',1);
+    'frameStartOffsetS',0,'linePeriodCorrectionS',0, ...
+    'aomOpticalDelayS',1e-6,'triggerSlot',1);
 names = fieldnames(defaults);
 for k = 1:numel(names)
     if ~isfield(options,names{k}), options.(names{k}) = defaults.(names{k}); end
@@ -41,7 +42,7 @@ if strcmp(pattern,'custom')
 end
 tickRate = timing.resonantTimebaseRateHz;
 ticksPerPeriod = double(timing.resonantTimebaseTicksPerPeriod);
-lineTicks = ticksPerPeriod/2;
+lineTicks = round(ticksPerPeriod/2 + options.linePeriodCorrectionS*tickRate);
 frameTicks = round(timing.framePeriodS * tickRate);
 volumeTicks = timing.framesPerVolume * frameTicks;
 assert(frameTicks >= timing.linesPerFrame*lineTicks, ...
@@ -152,7 +153,7 @@ timing.checkerSizePixels = options.checkerSizePixels;
 timing.frameStartOffsetS = options.frameStartOffsetS;
 timing.aomOpticalDelayS = options.aomOpticalDelayS;
 timing.offGuardS = options.offGuardS;
-timing.linePeriodCorrectionS = 0;
+timing.linePeriodCorrectionS = options.linePeriodCorrectionS;
 timing.framePeriodCorrectionS = 0;
 timing.waveformVersion = ['resonant-ticks-' pattern '-v1'];
 timing.waveformHighSamples = nnz(waveform);

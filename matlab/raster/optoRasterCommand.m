@@ -30,6 +30,16 @@ switch action
         end
         options.frameStartOffsetS=options.frameStartOffsetS+scanPhaseCorrectionS;
         options.scanPhaseCorrectionS=scanPhaseCorrectionS;
+        calibrationOffsetS=0;
+        calibrationLineS=0;
+        if evalin('base','exist(''optoRasterCalibrationOffsetS'',''var'')')
+            calibrationOffsetS=evalin('base','optoRasterCalibrationOffsetS');
+        end
+        if evalin('base','exist(''optoRasterCalibrationLinePeriodS'',''var'')')
+            calibrationLineS=evalin('base','optoRasterCalibrationLinePeriodS');
+        end
+        if isfinite(calibrationOffsetS), options.frameStartOffsetS=options.frameStartOffsetS+calibrationOffsetS; end
+        if isfinite(calibrationLineS), options.linePeriodCorrectionS=calibrationLineS; end
         if strcmp(options.pattern,'custom')
             assert(isprop(c,'customMask'), ...
                 'Existing raster controller predates custom masks. Restart MATLAB using this configuration.');
