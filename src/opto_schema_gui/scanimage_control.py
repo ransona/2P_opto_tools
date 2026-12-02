@@ -1173,6 +1173,11 @@ class ScanImageControlWidget(QWidget):
 
     def _prepare_raster_calibration(self, path_name: str) -> None:
         runtime = self._ensure_session(path_name)
+        # MATLAB can retain an older function definition in a long-lived
+        # workspace. Reload the Raster command before each calibration so the
+        # zoom result is not contaminated by an earlier line-phase policy.
+        with runtime.lock:
+            runtime.session.eval("clear optoRasterCommand;", timeout_s=runtime.path_config.command_timeout_s)
         scan = runtime.raster_simulation.scan_config if runtime.session.simulated else {}
         if not scan:
             lines = runtime.session.eval(
