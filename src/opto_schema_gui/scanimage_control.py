@@ -61,7 +61,7 @@ from PyQt6.QtWidgets import (
 
 from .legacy_matlab_codec import build_ready_message, extract_legacy_command
 from .io import load_schema
-from .raster import RasterLibrary, opto_duration, raster_command, raster_result
+from .raster import RasterDesign, RasterLibrary, opto_duration, raster_command, raster_result
 from .raster_simulation import RasterSimulation
 from .raster_protocol import load_raster_trigger_settings, resolve_raster_request
 from .matlab_bridge import (
