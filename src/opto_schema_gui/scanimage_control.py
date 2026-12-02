@@ -1232,7 +1232,7 @@ class ScanImageControlWidget(QWidget):
             f"{runtime.path_config.hsi_variable}.hChannels.channelSave={channel_mask}; "
             f"{runtime.path_config.hsi_variable}.hScan2D.logFilePath={matlab_string(output_dir)}; "
             f"{runtime.path_config.hsi_variable}.hScan2D.logFileStem={matlab_string(stem)}; "
-            f"disp(['RASTER_CAL_GRAB ' jsonencode(struct(''zoom'',{runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor,''channels'',find({runtime.path_config.hsi_variable}.hChannels.channelSave))) ]); "
+            "disp('RASTER_CAL_GRAB'); "
             f"{runtime.path_config.hsi_variable}.startGrab();"
         )
         with runtime.lock:
