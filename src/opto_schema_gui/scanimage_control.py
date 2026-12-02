@@ -1204,6 +1204,29 @@ class ScanImageControlWidget(QWidget):
         feedback = {key: value for key, value in result.items() if key != "calibrationScan"}
         self.raster_calibration_ready.emit(path_name, {"stage": "prepared", "status": feedback})
 
+    def _reset_raster_calibration_counter(self, path_name: str) -> None:
+        """Stop any previous raster arm and reset the volume clock while idle.
+
+        Calibration acquisitions must start from a known volume edge.  The
+        normal armed-Grab path deliberately does not reset the counter, so a
+        stale divider count or an extra trigger from the preceding acquisition
+        could otherwise shift the calibration pattern by one volume.
+        """
+        runtime = self._ensure_session(path_name)
+        command = (
+            f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle'),"
+            "'ScanImage must be idle before resetting the calibration counter.'); "
+            "if exist('photoStimVolumeController','var') && "
+            "~isempty(photoStimVolumeController) && isvalid(photoStimVolumeController), "
+            "if photoStimVolumeController.armed, photoStimVolumeController.stop(); end; "
+            "photoStimVolumeController.resetVolumeCounter(); end; "
+            "disp('RASTER_CAL_COUNTER_RESET');"
+        )
+        with runtime.lock:
+            lines = runtime.session.eval(command, timeout_s=runtime.path_config.command_timeout_s)
+        if not any("RASTER_CAL_COUNTER_RESET" in line for line in lines):
+            raise MatlabSessionError("Calibration volume counter reset was not confirmed")
+
     def _analyze_raster_calibration(self, path_name: str, tif_path: str, first_page: int, last_page: int, trigger_frame: int, *, publish: bool = True, store: bool = True) -> dict:
         timing = self._raster_calibration_timing.get(path_name)
         if not timing:
@@ -1411,6 +1434,7 @@ class ScanImageControlWidget(QWidget):
         """Acquire one logged center-strip TIFF and return its page range."""
         calibration_root = Path(r"V:\temp\raster_scan_calib")
         calibration_root.mkdir(parents=True, exist_ok=True)
+        self._reset_raster_calibration_counter(path_name)
         self._prepare_raster_calibration(path_name)
         zoom = self._raster_calibration_timing.get(path_name, {}).get("calibrationZoom", "unknown")
         zoom_text = str(zoom).replace(".", "p").replace("/", "_")
