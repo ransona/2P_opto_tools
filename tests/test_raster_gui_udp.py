@@ -484,7 +484,7 @@ def test_named_udp_mismatch_rejected_without_arming_or_stopping_scan(gui):
     control.run_raster("Raster", "capture")
     widget.common_schema.setChecked(True)
     assert widget.save_schema()
-    control._runtimes["Raster"].raster_simulation.scan_config["scanZoomFactor"] = 2
+    control._runtimes["Raster"].raster_simulation.scan_config["pixelsPerLine"] = 256
     control._runtimes["Raster"].status = "acquiring"
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(0.02)

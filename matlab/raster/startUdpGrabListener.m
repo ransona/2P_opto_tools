@@ -50,6 +50,12 @@ fprintf('One-way UDP event listener on 127.0.0.1:%d\n',localPort);
                 % its experiment/logging changes or GOGO protocol.
                 global hSI
                 assert(strcmpi(hSI.acqState,'idle'),'ScanImage must be idle before Grab.');
+                global photoStimVolumeController
+                if ~isempty(photoStimVolumeController) && isvalid(photoStimVolumeController)
+                    assert(~photoStimVolumeController.armed, ...
+                        'Stop raster stimulation before starting a new Grab.');
+                    photoStimVolumeController.resetVolumeCounter();
+                end
                 hSI.startGrab;
             else
                 match=regexp(code,'^NOWAIT\s+(.+)$','tokens','once','ignorecase');

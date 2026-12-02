@@ -24,8 +24,22 @@ class UdpWorkspace:
         token = Path(self.config.workspace_token_file).read_text().strip()
         raster = getattr(self.config, "raster_enabled", False)
         if raster:
-            self.eval("optoGuiGrabStartReturned=false;")
-            command = "NOWAIT hSI.startGrab; optoGuiGrabStartReturned=true;"
+            self.eval("optoGuiGrabStartReturned=false; optoGuiRasterCounterReset=false;")
+            # A previous Grab can leave the persistent raster volume divider
+            # aligned to an old frame. Reset it immediately before starting a
+            # new Grab when the controller already exists. Do not construct a
+            # controller here: ordinary imaging Grabs must remain independent
+            # of Raster stimulation.
+            command = (
+                "NOWAIT if exist('photoStimVolumeController','var') && "
+                "~isempty(photoStimVolumeController) && "
+                "isvalid(photoStimVolumeController), "
+                "assert(~photoStimVolumeController.armed, "
+                "'Stop raster stimulation before starting a new Grab.'); "
+                "photoStimVolumeController.resetVolumeCounter(); "
+                "optoGuiRasterCounterReset=true; end; "
+                "hSI.startGrab; optoGuiGrabStartReturned=true;"
+            )
         else:
             command = "GRAB"
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -39,7 +53,8 @@ class UdpWorkspace:
             code = ("optoGrabEventState=grabListener.status(); "
                     "global photoStimVolumeController; optoGrabCounterState=photoStimVolumeController.status(); "
                     "disp(['GUI_GRAB ' jsonencode(struct('returned',optoGuiGrabStartReturned,"
-                    "'state',hSI.acqState,'count',optoGrabCounterState.volumeCount,'error',optoGrabEventState.lastError))]);")
+                    "'counterReset',optoGuiRasterCounterReset,'state',hSI.acqState,"
+                    "'count',optoGrabCounterState.volumeCount,'error',optoGrabEventState.lastError))]);")
             while time.monotonic() < deadline:
                 try:
                     lines = self.eval(code, min(2, max(0.1, deadline-time.monotonic())))
@@ -54,7 +69,10 @@ class UdpWorkspace:
                     if state["error"]:
                         raise MatlabSessionError(state["error"])
                     if state["returned"] and state["state"].lower() == "grab" and state["count"] >= 1:
-                        return ["ScanImage Grab started; aligned volume clock confirmed"]
+                        detail = "ScanImage Grab started; aligned volume clock confirmed"
+                        if state.get("counterReset"):
+                            detail += "; raster volume counter reset"
+                        return [detail]
                     if state["returned"] and state["state"].lower() == "idle":
                         raise MatlabSessionError("Grab ended before an aligned volume clock was confirmed")
                 time.sleep(0.05)

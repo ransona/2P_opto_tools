@@ -1062,6 +1062,10 @@ class ScanImageControlWidget(QWidget):
     def run_raster(self, path_name, action, design=None, duration=1.0):
         if not self._runtimes[path_name].path_config.raster_enabled:
             raise ValueError("Raster stimulation is not enabled for this path")
+        self.signals.log_message.emit(
+            f"[{path_name}] raster {action} requested"
+            + (f" (duration={duration:g}s)" if action in {"prep", "stimulate"} else "")
+        )
         runtime = self._ensure_session(path_name)
         with runtime.lock:
             if runtime.session.simulated:
@@ -1154,6 +1158,15 @@ class ScanImageControlWidget(QWidget):
         message = self._extract_json_command(payload)
         if message is None:
             message = payload.decode("utf-8", errors="replace").strip()
+        action = message.get("action", "raster_stimulus") if isinstance(message, dict) else "opto_stimulus"
+        self.signals.path_udp_log.emit(
+            path_name,
+            f"[{path_name} raster udp {address[0]}:{address[1]}] received action={action}",
+        )
+        self.signals.log_message.emit(
+            f"[{path_name}] raster UDP request received: action={action}"
+            + (f" request_id={message.get('request_id')}" if isinstance(message, dict) and message.get("request_id") else "")
+        )
         self._raster_udp(path_name, message, address, dedicated=True)
 
     def _raster_udp(self, path_name, command, address, request_id="", dedicated=False):
@@ -1162,19 +1175,32 @@ class ScanImageControlWidget(QWidget):
             reply = dict(action=action, request_id=command.get("request_id", request_id) if isinstance(command, dict) else request_id)
             try:
                 if action in {"raster_status", "raster_stop"}:
+                    self.signals.log_message.emit(f"[{path_name}] raster UDP executing {action}")
                     result = self.run_raster(path_name, "status" if action == "raster_status" else "stop")
                     reply.update(status="ready", idle=not result.get("armed", False), raster=result)
                 elif action in {"opto_stimulus", "opto", "raster_stimulus", "raster_describe"}:
+                    self.signals.log_message.emit(f"[{path_name}] raster UDP resolving schema request")
                     design, duration, identity = resolve_raster_request(
                         command,
                         self.schema_root,
                         trigger_settings=load_raster_trigger_settings(self.repo_root),
                     )
+                    self.signals.log_message.emit(
+                        f"[{path_name}] raster schema resolved: "
+                        f"schema={identity['schema_name']} pattern={identity['pattern_name']} "
+                        f"duration={duration:g}s external_trigger={identity['external_trigger']}"
+                    )
                     if action == "raster_describe":
                         reply.update(status="ready", duration_s=duration, **identity)
                     else:
+                        self.signals.log_message.emit(
+                            f"[{path_name}] raster stimulation preparing/arming waveform"
+                        )
                         result = self.run_raster(path_name, "stimulate", design, duration)
                         reply.update(status="ready", duration_s=duration, raster=result, **identity)
+                        self.signals.log_message.emit(
+                            f"[{path_name}] raster stimulation prepared and armed; waiting for volume trigger"
+                        )
                 else:
                     raise ValueError(f"Unsupported raster action: {action}")
             except Exception as exc:

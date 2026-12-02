@@ -152,15 +152,9 @@ def test_same_root_cannot_overwrite_slm_schema(tmp_path):
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("configFile", "other.cfg"),
-        ("configFileHash", "edited"),
-        ("scanZoomFactor", 2),
-        ("scanRotation", 90),
-        ("scanAngleShiftFast", 1),
-        ("planeZOffsets", [0, 20, 40]),
         ("framesPerVolume", 6),
-        ("bidirectional", False),
         ("pixelsPerLine", 256),
+            ("linesPerFrame", 256),
     ],
 )
 def test_mismatched_scan_rejected_before_prep_and_arm(field, value):

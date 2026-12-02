@@ -52,27 +52,13 @@ def raster_schema_path(root, mouse_id, schema_name, common_schema=False):
     )
 
 
-# Compare configured geometry, not startup-measured resonant rate. Waveforms
-# always use a fresh hardware timing capture. MATLAB performs the same guard.
+# A schema retains the ScanImage CFG provenance for traceability, but a CFG may
+# legitimately change between sessions/machines.  Runtime compatibility is
+# defined by the raster geometry only: frame pixels and planes per volume.
 SCAN_FIELDS = (
-    "configFile",
-    "configFileHash",
     "pixelsPerLine",
     "linesPerFrame",
     "framesPerVolume",
-    "mroiEnable",
-    "bidirectional",
-    "reverseLineRead",
-    "fillFractionSpatial",
-    "linePhase",
-    "scanZoomFactor",
-    "scanRotation",
-    "scanAngleMultiplierFast",
-    "scanAngleMultiplierSlow",
-    "scanAngleShiftFast",
-    "scanAngleShiftSlow",
-    "planeZOffsets",
-    "numDiscardFlybackFrames",
 )
 
 
