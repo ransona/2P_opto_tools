@@ -1251,17 +1251,29 @@ class ScanImageControlWidget(QWidget):
         self._start_raster_calibration_grab(path_name, str(run_dir), "raster_calibration", "1")
         runtime = self._ensure_session(path_name)
         deadline = time.monotonic() + max(60.0, runtime.path_config.command_timeout_s * 4)
+        stop_requested = False
         while time.monotonic() < deadline:
             lines = runtime.session.eval(
                 f"disp(['RASTER_CAL_STATE ' hSI.acqState]);",
                 timeout_s=min(5.0, runtime.path_config.command_timeout_s),
             )
             state = next((line[len("RASTER_CAL_STATE "):].strip().lower() for line in lines if line.startswith("RASTER_CAL_STATE ")), "")
+            if not stop_requested:
+                with runtime.lock:
+                    raster_lines = runtime.session.eval(
+                        f"global photoStimVolumeController; disp(['RASTER_CAL_DONE ' jsonencode(photoStimVolumeController.status().completed)]);",
+                        timeout_s=min(5.0, runtime.path_config.command_timeout_s),
+                    )
+                if any(line.endswith("true") for line in raster_lines if line.startswith("RASTER_CAL_DONE ")):
+                    with runtime.lock:
+                        runtime.session.eval("hSI.stopGrab;", timeout_s=runtime.path_config.command_timeout_s)
+                    stop_requested = True
             if state == "idle":
                 break
             time.sleep(0.25)
         else:
             raise MatlabSessionError("Calibration Grab did not finish before timeout")
+        time.sleep(1.0)
         candidates = sorted(
             [*run_dir.glob("raster_calibration*.tif"), *run_dir.glob("raster_calibration*.tiff")],
             key=lambda item: item.stat().st_mtime,
