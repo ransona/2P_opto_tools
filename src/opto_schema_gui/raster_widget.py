@@ -21,6 +21,8 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QDialog,
+    QDialogButtonBox,
     QScrollArea,
     QSpinBox,
     QVBoxLayout,
@@ -59,6 +61,93 @@ def plane_mask(design, scan, plane):
     return mask
 
 
+class HandDrawDialog(QDialog):
+    """Edit one plane's binary mask over an optional rolling-average frame."""
+
+    def __init__(self, mask, frame=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Hand-drawn raster mask")
+        self.resize(850, 760)
+        self.mask = np.asarray(mask, dtype=bool).copy()
+        self.frame = None if frame is None else np.asarray(frame)
+        self.erase = False
+        self.brush_size = 20
+        layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("Brush (pixels)"))
+        self.brush = QSpinBox()
+        self.brush.setRange(1, 200)
+        self.brush.setValue(20)
+        self.brush.valueChanged.connect(lambda value: setattr(self, "brush_size", int(value)))
+        controls.addWidget(self.brush)
+        self.erase_button = QPushButton("Erase")
+        self.erase_button.setCheckable(True)
+        self.erase_button.toggled.connect(lambda checked: setattr(self, "erase", bool(checked)))
+        controls.addWidget(self.erase_button)
+        clear = QPushButton("Clear mask")
+        clear.clicked.connect(self.clear_mask)
+        controls.addWidget(clear)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+        self.figure = Figure(figsize=(7, 7), layout="constrained")
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        layout.addWidget(self.canvas, 1)
+        self.axes = self.figure.add_subplot(111)
+        self.axes.set_axis_off()
+        self._pressed = False
+        self._draw()
+        self.canvas.mpl_connect("button_press_event", self._press)
+        self.canvas.mpl_connect("button_release_event", self._release)
+        self.canvas.mpl_connect("motion_notify_event", self._move)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def clear_mask(self):
+        self.mask.fill(False)
+        self._draw()
+
+    def _draw(self):
+        self.axes.clear()
+        self.axes.set_axis_off()
+        if self.frame is not None and self.frame.shape == self.mask.shape:
+            self.axes.imshow(self.frame, cmap="gray", origin="upper")
+        else:
+            self.axes.imshow(np.zeros_like(self.mask), cmap="gray", vmin=0, vmax=1, origin="upper")
+        overlay = np.ma.masked_where(~self.mask, self.mask)
+        self.axes.imshow(overlay, cmap="autumn", alpha=0.55, vmin=0, vmax=1, origin="upper")
+        self.axes.set_xlim(0, self.mask.shape[1])
+        self.axes.set_ylim(self.mask.shape[0], 0)
+        self.canvas.draw_idle()
+
+    def _paint(self, event):
+        if event.inaxes is not self.axes or event.xdata is None or event.ydata is None:
+            return
+        radius = max(1, self.brush_size // 2)
+        x = int(round(event.xdata))
+        y = int(round(event.ydata))
+        yy, xx = np.ogrid[: self.mask.shape[0], : self.mask.shape[1]]
+        region = (xx - x) ** 2 + (yy - y) ** 2 <= radius ** 2
+        self.mask[region] = not self.erase
+        self._draw()
+
+    def _press(self, event):
+        if event.button == 1:
+            self._pressed = True
+            self._paint(event)
+
+    def _move(self, event):
+        if self._pressed:
+            self._paint(event)
+
+    def _release(self, event):
+        if event.button == 1:
+            self._pressed = False
+
+
 class RasterWidget(QWidget):
     def __init__(self, control, parent=None):
         super().__init__(parent)
@@ -71,6 +160,8 @@ class RasterWidget(QWidget):
         self._busy = False
         self._dirty = False
         self._selectors = []
+        self._hand_masks = {}
+        self._reference_frames = {}
         layout = QHBoxLayout(self)
         controls = QWidget()
         panel = QVBoxLayout(controls)
@@ -142,7 +233,8 @@ class RasterWidget(QWidget):
         panel.addLayout(form)
         self.name = QLineEdit()
         self.pattern = QComboBox()
-        self.pattern.addItems(PATTERNS)
+        for pattern_name in PATTERNS:
+            self.pattern.addItem("Hand drawn" if pattern_name == "hand_drawn" else pattern_name, pattern_name)
         self.checker = self.integer(1, 512, 100)
         self.stripe = self.integer(1, 512, 10)
         self.interval = self.integer(1, 1000, 1)
@@ -150,6 +242,10 @@ class RasterWidget(QWidget):
         self.plane.setSpecialValueText("All planes")
         self.duration = self.decimal(0.001, 3600, 1, 3)
         self.guard = self.decimal(0, 1000, 10, 3)
+        self.brush_size = self.integer(1, 200, 20)
+        self.capture_frames_button = QPushButton("Load rolling-average frames from MATLAB")
+        self.capture_frames_button.clicked.connect(self.capture_reference_frames)
+        self.capture_frames_button.setEnabled(False)
         self.external = QLineEdit()
         self.external_enabled = QCheckBox("Enable external triggering")
         self.trigger_mode = QComboBox()
@@ -165,6 +261,7 @@ class RasterWidget(QWidget):
             ("Every Nth volume", self.interval),
             ("Draw into plane", self.plane),
             ("End guard (ms)", self.guard),
+            ("Brush size (pixels)", self.brush_size),
             ("", self.external_enabled),
             ("Trigger mode", self.trigger_mode),
             ("External arm terminal", self.external),
@@ -191,6 +288,8 @@ class RasterWidget(QWidget):
             panel,
             [("Refresh paths", self.refresh_paths), ("Clear rectangles", self.clear)],
         )
+        form.addRow("", self.capture_frames_button)
+        panel.addWidget(QLabel("Hand drawn: double-click a plane preview to edit its mask"))
         self._buttons(
             panel,
             [
@@ -237,9 +336,13 @@ class RasterWidget(QWidget):
         for widget in (self.duration, self.interval, self.offset, self.aom, self.guard):
             widget.valueChanged.connect(self.mark_dirty)
         self.pattern.currentTextChanged.connect(self.preview)
+        self.pattern.currentTextChanged.connect(self._hand_mode_changed)
         for widget in (self.checker, self.stripe, self.plane):
             widget.valueChanged.connect(self.preview)
+        self.brush_size.valueChanged.connect(self.mark_dirty)
+        self.canvas.mpl_connect("button_press_event", self._preview_double_click)
         control.raster_result_ready.connect(self.result)
+        control.raster_frames_ready.connect(self.reference_frames_result)
         control.config_combo.currentTextChanged.connect(
             lambda: QTimer.singleShot(0, self.refresh_paths)
         )
@@ -333,7 +436,7 @@ class RasterWidget(QWidget):
         ):
             raise ValueError("Enter the external TTL arm terminal")
         return RasterDesign(
-            pattern=self.pattern.currentText(),
+            pattern=self.pattern_key(),
             checker_size=self.checker.value(),
             stripe_height=self.stripe.value(),
             every_nth_volume=self.interval.value(),
@@ -345,9 +448,105 @@ class RasterWidget(QWidget):
             else "",
             simulate_external_ttl=self.trigger_mode.currentIndex() == 1,
             external_trigger_enabled=self.external_enabled.isChecked(),
-            rectangles=deepcopy(self.design.rectangles),
+            rectangles=self._hand_rectangles() if self.pattern_key() == "hand_drawn" else deepcopy(self.design.rectangles),
             scan=deepcopy(self.schema.scan_config),
         )
+
+    def _hand_rectangles(self):
+        """Convert painted masks to compact row-run rectangles for MATLAB."""
+        rectangles = []
+        for plane, mask in sorted(self._hand_masks.items()):
+            active = {}
+            for y, row in enumerate(np.asarray(mask, dtype=bool)):
+                runs = []
+                start = None
+                for x, value in enumerate(np.r_[row, False]):
+                    if value and start is None:
+                        start = x
+                    elif not value and start is not None:
+                        runs.append((start, x))
+                        start = None
+                next_active = {}
+                for run in runs:
+                    if run in active:
+                        next_active[run] = active[run]
+                    else:
+                        next_active[run] = y
+                for run, y0 in active.items():
+                    if run not in next_active:
+                        rectangles.append([run[0], y0, run[1], y, plane])
+                active = next_active
+            for (x0, x1), y0 in active.items():
+                rectangles.append([x0, y0, x1, mask.shape[0], plane])
+        return rectangles
+
+    def _hand_mode_changed(self, value):
+        is_hand = self.pattern_key() == "hand_drawn"
+        self.capture_frames_button.setEnabled(is_hand and bool(self.path.currentText()))
+        if is_hand:
+            self._ensure_hand_masks()
+            if not self._loading and self.path.currentText() and not self._reference_frames:
+                QTimer.singleShot(0, self.capture_reference_frames)
+        self.preview()
+
+    def _ensure_hand_masks(self):
+        scan = self.schema.scan_config
+        width = int(scan.get("pixelsPerLine", 512))
+        height = int(scan.get("linesPerFrame", 512))
+        planes = int(scan.get("framesPerVolume", 1))
+        for plane in range(1, planes + 1):
+            self._hand_masks.setdefault(plane, np.zeros((height, width), dtype=bool))
+        self._hand_masks = {
+            plane: mask for plane, mask in self._hand_masks.items() if plane <= planes
+        }
+
+    def _preview_double_click(self, event):
+        if self.pattern_key() != "hand_drawn" or not event.dblclick:
+            return
+        if event.inaxes not in self.plane_axes:
+            return
+        plane = self.plane_axes.index(event.inaxes) + 1
+        self._ensure_hand_masks()
+        dialog = HandDrawDialog(self._hand_masks[plane], self._reference_frames.get(plane), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._hand_masks[plane] = dialog.mask
+            self.mark_dirty()
+            self.preview()
+
+    def capture_reference_frames(self):
+        path = self.path.currentText()
+        if not path or self.pattern_key() != "hand_drawn":
+            return
+        self.status.setPlainText("Loading rolling-average frames from MATLAB…")
+        self.capture_frames_button.setEnabled(False)
+
+        def execute(name):
+            try:
+                frames = self.control.capture_raster_display_frames(name)
+                self.control.raster_frames_ready.emit(name, frames)
+            except Exception as exc:
+                self.control.raster_frames_ready.emit(name, {"error": str(exc)})
+                raise
+
+        self.control._spawn_action(path, "capture rolling-average frames", execute)
+
+    def pattern_key(self):
+        return str(self.pattern.currentData() or self.pattern.currentText())
+
+    def reference_frames_result(self, path, frames):
+        if path != self.path.currentText():
+            return
+        self.capture_frames_button.setEnabled(True)
+        if isinstance(frames, dict) and "error" in frames:
+            self.status.setPlainText("Rolling-average frame capture failed: " + str(frames["error"]))
+            return
+        self._reference_frames = {
+            index + 1: np.asarray(frame) for index, frame in enumerate(frames)
+        }
+        self.status.setPlainText(
+            f"Loaded {len(self._reference_frames)} rolling-average plane frame(s) from MATLAB"
+        )
+        self.preview()
 
     def commit_pattern(self):
         self.sync_schema_settings()
@@ -398,7 +597,7 @@ class RasterWidget(QWidget):
         self.offset.setValue(self.schema.offset_us)
         self.aom.setValue(self.schema.aom_delay_us)
         self.name.setText(self._active_pattern)
-        self.pattern.setCurrentText(self.design.pattern)
+        self.pattern.setCurrentIndex(max(0, self.pattern.findData(self.design.pattern)))
         self.duration.setValue(stimulus.duration_s)
         for widget, value in (
             (self.checker, self.design.checker_size),
@@ -417,6 +616,11 @@ class RasterWidget(QWidget):
         self.external_enabled.setChecked(
             enabled if enabled is not None else self.trigger_mode.currentIndex() != 0
         )
+        self._hand_masks = {}
+        if self.design.pattern == "hand_drawn":
+            self._ensure_hand_masks()
+            for plane in self._hand_masks:
+                self._hand_masks[plane] = plane_mask(self.design, self.schema.scan_config, plane)
         self._loading = False
         self.previous_pattern.setEnabled(self.saved.currentIndex() > 0)
         self.next_pattern.setEnabled(self.saved.currentIndex() < self.saved.count() - 1)
@@ -489,6 +693,8 @@ class RasterWidget(QWidget):
         self.schema = RasterSchema()
         self.schema_path = None
         self._active_pattern = None
+        self._hand_masks = {}
+        self._reference_frames = {}
         self.refresh_schema_patterns()
         self._dirty = False
         self.schema_file.setText("Raster schema • unsaved")
@@ -510,6 +716,8 @@ class RasterWidget(QWidget):
             self.schema = schema
             self.schema_path = Path(path)
             self._active_pattern = None
+            self._hand_masks = {}
+            self._reference_frames = {}
             self.refresh_schema_patterns()
             self._dirty = False
             self.schema_file.setText("Raster schema • " + str(self.schema_path))
@@ -580,7 +788,12 @@ class RasterWidget(QWidget):
         self.mark_dirty()
 
     def clear(self):
-        self.design.rectangles.clear()
+        if self.pattern_key() == "hand_drawn":
+            self._ensure_hand_masks()
+            for mask in self._hand_masks.values():
+                mask.fill(False)
+        else:
+            self.design.rectangles.clear()
         self.preview()
 
     def draw_rectangle(self, press, release, plane=None):
@@ -619,6 +832,8 @@ class RasterWidget(QWidget):
         height = int(scan.get("linesPerFrame", 512))
         planes = int(scan.get("framesPerVolume", 1))
         self.plane.setMaximum(planes)
+        if self.pattern_key() == "hand_drawn":
+            self._ensure_hand_masks()
         # Rebuild only when plane count changes so drawing callbacks stay stable.
         if len(self.plane_axes) != planes:
             for selector in self._selectors:
@@ -642,27 +857,31 @@ class RasterWidget(QWidget):
                     )
                 )
         design = RasterDesign(
-            pattern=self.pattern.currentText(),
+            pattern=self.pattern_key(),
             checker_size=self.checker.value(),
             stripe_height=self.stripe.value(),
             rectangles=self.design.rectangles,
         )
         for index, axes in enumerate(self.plane_axes, 1):
-            mask = plane_mask(design, scan, index)
-            if axes.images:
-                axes.images[0].set_data(mask)
-                axes.images[0].set_extent((0, width, height, 0))
+            mask = (
+                self._hand_masks.get(index, np.zeros((height, width), dtype=bool))
+                if self.pattern_key() == "hand_drawn"
+                else plane_mask(design, scan, index)
+            )
+            axes.clear()
+            axes.set_axis_off()
+            frame = self._reference_frames.get(index)
+            if self.pattern_key() == "hand_drawn" and frame is not None and frame.shape == mask.shape:
+                axes.imshow(frame, cmap="gray", origin="upper")
+                axes.imshow(np.ma.masked_where(~mask, mask), cmap="autumn", alpha=0.55,
+                            vmin=0, vmax=1, origin="upper")
             else:
-                axes.imshow(
-                    mask,
-                    cmap="gray",
-                    vmin=0,
-                    vmax=1,
-                    origin="upper",
-                    extent=(0, width, height, 0),
-                )
+                axes.imshow(mask, cmap="gray", vmin=0, vmax=1, origin="upper",
+                            extent=(0, width, height, 0))
+            if axes.images:
+                axes.images[-1].set_extent((0, width, height, 0))
             axes.set(
-                title=f"Plane {index} — requested mask",
+                title=f"Plane {index} — {'hand-drawn mask over rolling average' if self.pattern_key() == 'hand_drawn' else 'requested mask'}",
                 xlabel="X pixel",
                 ylabel="Y pixel",
             )
@@ -673,6 +892,7 @@ class RasterWidget(QWidget):
         self.config_label.setText(
             "Associated MATLAB config: " + str(scan.get("configFile", "not bound"))
         )
+        self.capture_frames_button.setEnabled(self.pattern_key() == "hand_drawn" and bool(self.path.currentText()))
 
     def action(self, action):
         path = self.path.currentText()

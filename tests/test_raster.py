@@ -50,6 +50,17 @@ def test_command_quotes_json_and_uses_r2019b_function_call():
     assert raster_result(['noise', 'RASTER_JSON {"armed":true}']) == {"armed": True}
 
 
+def test_hand_drawn_design_uses_custom_matlab_mask():
+    design = RasterDesign(
+        pattern="hand_drawn",
+        rectangles=[[10, 20, 30, 40, 1]],
+        scan={"pixelsPerLine": 64, "linesPerFrame": 64, "framesPerVolume": 2},
+    )
+    options = design.options()
+    assert options["pattern"] == "custom"
+    assert options["rectangles"] == [[10, 20, 30, 40, 1]]
+
+
 def test_workspace_udp_authenticates_and_does_not_retry(tmp_path):
     token_file = tmp_path / "token"
     token_file.write_text("test-token")

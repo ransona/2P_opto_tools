@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 import yaml
+import numpy as np
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import (
@@ -1053,6 +1054,7 @@ class RepoVersionDialog(QDialog):
 
 class ScanImageControlWidget(QWidget):
     raster_result_ready = pyqtSignal(str, str, object)
+    raster_frames_ready = pyqtSignal(str, object)
     raster_daq_status_ready = pyqtSignal(str, object)
     raster_udp_message = pyqtSignal(str, bytes, tuple)
 
@@ -1078,6 +1080,45 @@ class ScanImageControlWidget(QWidget):
             self.raster_result_ready.emit(path_name, action, result)
             self.signals.log_message.emit(f"[{path_name}] raster {action}: {json.dumps(result)}")
             return result
+
+    def capture_raster_display_frames(self, path_name):
+        """Copy one rolling-average channel-1 frame per plane from MATLAB."""
+        runtime = self._ensure_session(path_name)
+        if runtime.session.simulated:
+            scan = runtime.raster_simulation.scan_config
+            width = int(scan.get("pixelsPerLine", 512))
+            height = int(scan.get("linesPerFrame", 512))
+            planes = int(scan.get("framesPerVolume", 1))
+            return [np.zeros((height, width), dtype=np.float32) for _ in range(planes)]
+        from scipy.io import loadmat
+
+        output_path = Path(tempfile.mkstemp(prefix="opto_raster_frames_", suffix=".mat")[1])
+        try:
+            target = matlab_string(str(output_path))
+            hsi = runtime.path_config.hsi_variable
+            command = (
+                f"frames=capturePhotoStimDisplayFrames({hsi},true); stack=[]; "
+                "for k=1:numel(frames), "
+                "if ~isempty(frames(k).imageData) && ~isempty(frames(k).imageData{1}), "
+                "img=single(frames(k).imageData{1}); "
+                "if isempty(stack), stack=zeros(size(img,1),size(img,2),numel(frames),'single'); end; "
+                "stack(:,:,k)=img; end; end; "
+                f"save({target},'stack','-v7'); disp('RASTER_FRAMES_SAVED');"
+            )
+            with runtime.lock:
+                lines = runtime.session.eval(command, timeout_s=runtime.path_config.command_timeout_s)
+            if not any("RASTER_FRAMES_SAVED" in line for line in lines):
+                raise MatlabSessionError("MATLAB did not save rolling-average frames")
+            data = loadmat(output_path, squeeze_me=False)
+            stack = np.asarray(data.get("stack", np.empty((0, 0, 0))), dtype=np.float32)
+            if stack.ndim == 2:
+                stack = stack[:, :, None]
+            return [stack[:, :, index] for index in range(stack.shape[2])]
+        finally:
+            try:
+                output_path.unlink()
+            except OSError:
+                pass
 
     def _request_raster_daq_config(self) -> None:
         """Fetch the selected path's live raster DAQ routing off the UI thread."""

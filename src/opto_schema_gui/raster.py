@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .matlab_bridge import matlab_string
 
-PATTERNS = ("stripes", "checkerboard", "center_strip_frames_1_3_5", "allhigh", "custom")
+PATTERNS = ("stripes", "checkerboard", "center_strip_frames_1_3_5", "allhigh", "custom", "hand_drawn")
 
 
 def opto_duration(command: str) -> float:
@@ -65,9 +65,9 @@ class RasterDesign:
             x0, y0, x1, y1, plane = rect
             if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height and 0 <= plane <= planes):
                 raise ValueError("Rectangle lies outside the captured scan")
-        if self.pattern == "custom" and not self.rectangles:
-            raise ValueError("Draw at least one stimulation rectangle")
-        if self.pattern == "custom" and not self.scan:
+        if self.pattern in {"custom", "hand_drawn"} and not self.rectangles:
+            raise ValueError("Draw at least one stimulation region")
+        if self.pattern in {"custom", "hand_drawn"} and not self.scan:
             raise ValueError("Capture the scan configuration before preparing a custom mask")
 
     def options(self):
@@ -75,7 +75,11 @@ class RasterDesign:
         enabled = self.external_trigger_enabled
         if enabled is None:
             enabled = self.simulate_external_ttl or bool(self.external_arm_source)
-        return dict(pattern=self.pattern, checkerSizePixels=self.checker_size,
+        # MATLAB's raster generator consumes custom rectangles for both the
+        # rectangle and hand-drawn editors; the schema retains the user-facing
+        # hand_drawn type for round-tripping in the GUI.
+        matlab_pattern = "custom" if self.pattern == "hand_drawn" else self.pattern
+        return dict(pattern=matlab_pattern, checkerSizePixels=self.checker_size,
                     lineBlockSize=self.stripe_height, everyNthVolume=self.every_nth_volume,
                     frameStartOffsetS=self.offset_us * 1e-6,
                     aomOpticalDelayS=self.aom_delay_us * 1e-6, offGuardS=self.guard_ms * 1e-3,
