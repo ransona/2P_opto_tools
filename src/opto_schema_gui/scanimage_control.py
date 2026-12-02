@@ -1081,7 +1081,17 @@ class ScanImageControlWidget(QWidget):
         if index < 0:
             QMessageBox.information(self, "Raster DAQ config", "No ScanImage path is available.")
             return
-        path_name = self.path_tabs.tabText(index)
+        # Tab labels include a live status suffix (for example ``Raster
+        # [ready]``); use the runtime key associated with the tab instead of
+        # parsing the display label.
+        current_tab = self.path_tabs.currentWidget()
+        path_name = next(
+            (name for name, widgets in self._path_tabs.items() if widgets.tab is current_tab),
+            "",
+        )
+        if not path_name:
+            QMessageBox.warning(self, "Raster DAQ config", "The selected path is unavailable.")
+            return
         self._spawn_action(path_name, "read raster DAQ config", self._read_raster_daq_config)
 
     def _read_raster_daq_config(self, path_name: str) -> None:
