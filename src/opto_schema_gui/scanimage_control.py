@@ -1443,8 +1443,12 @@ class ScanImageControlWidget(QWidget):
         if not isinstance(result, dict) or result.get("stage") != "fit":
             return
         fit = result.get("fit", {})
+        first_line_delay_us = float(
+            fit.get("firstLineCenterDelayS", -float(fit.get("offsetDeltaS", 0)))
+        ) * 1e6
         summary = (
-            f"Offset correction: {float(fit.get('offsetDeltaS', 0))*1e6:+.3f} µs\n"
+            f"First-line bar-center delay: {first_line_delay_us:+.3f} µs\n"
+            f"Frame offset correction: {float(fit.get('offsetDeltaS', 0))*1e6:+.3f} µs\n"
             f"Frame correction: {float(fit.get('frameDeltaS', 0))*1e6:+.3f} µs\n"
             f"Line correction: {float(fit.get('lineDeltaS', 0))*1e9:+.3f} ns\n"
             f"Fit residual: {float(fit.get('fitResidualS', 0))*1e6:.3f} µs\n"
