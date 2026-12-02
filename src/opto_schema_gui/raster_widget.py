@@ -158,6 +158,7 @@ class RasterWidget(QWidget):
         self._active_pattern = None
         self._loading = False
         self._busy = False
+        self._pat_running = False
         self._dirty = False
         self._selectors = []
         self._hand_masks = {}
@@ -277,6 +278,7 @@ class RasterWidget(QWidget):
             ("PREP", "prep"),
             ("ARM", "arm"),
             ("TRIGGER", "trigger"),
+            ("PAT", "pat"),
             ("STOP", "stop"),
         ):
             button = QPushButton(title)
@@ -905,7 +907,7 @@ class RasterWidget(QWidget):
         try:
             design = None
             duration = 1.0
-            if action in ("prep", "stimulate"):
+            if action in ("prep", "stimulate", "pat"):
                 self.update_schema()
                 self.schema.validate(for_run=True)
                 stimulus = self.schema.effective_stimulus()
@@ -914,10 +916,19 @@ class RasterWidget(QWidget):
             if action == "capture":
                 self.commit_pattern()
             self._busy = True
+            self._pat_running = action == "pat"
 
             def execute(name):
                 try:
-                    self.control.run_raster(name, action, design, duration)
+                    if action == "pat":
+                        # Keep the three individual controls as the source of
+                        # truth, but provide one deterministic manual test
+                        # operation for PREP -> ARM -> TRIGGER.
+                        self.control.run_raster(name, "prep", design, duration)
+                        self.control.run_raster(name, "arm")
+                        self.control.run_raster(name, "trigger")
+                    else:
+                        self.control.run_raster(name, action, design, duration)
                 except Exception as exc:
                     self.control.raster_result_ready.emit(
                         name, "error", {"error": str(exc)}
@@ -933,6 +944,16 @@ class RasterWidget(QWidget):
     def result(self, path, action, result):
         if path != self.path.currentText():
             return
+        if self._pat_running and action in {"prep", "arm"}:
+            # PAT is a single user action; retain busy state until TRIGGER
+            # completes rather than exposing the intermediate results.
+            return
+        if self._pat_running and action == "trigger":
+            self._pat_running = False
+            result = dict(result) if isinstance(result, dict) else {"result": result}
+            result["action"] = "pat"
+        if action == "error":
+            self._pat_running = False
         self._busy = False
         if action == "capture":
             self.schema.scan_config = deepcopy(result)

@@ -251,6 +251,9 @@ def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
         and finished["generatedSamples"] == finished["expectedSamples"]
     )
     assert not click("stop")["armed"]
+    pat = click("pat")
+    assert pat["simulatedTTLSent"]
+    assert not click("stop")["armed"]
     widget.resize(1200, 1000)
     widget.show()
     app.processEvents()
