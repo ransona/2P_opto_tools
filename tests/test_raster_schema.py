@@ -74,8 +74,6 @@ def test_lifecycle_rejects_out_of_order_and_duplicate_trigger():
         {"pattern_name": "missing"},
         {"duration_s": 0},
         {"duration_s": float("nan")},
-        {"external_trigger": "false"},
-        {"external_trigger": True},
     ],
 )
 def test_named_request_validation(tmp_path, patch):

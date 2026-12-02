@@ -60,7 +60,7 @@ from .legacy_matlab_codec import build_ready_message, extract_legacy_command
 from .io import load_schema
 from .raster import RasterLibrary, opto_duration, raster_command, raster_result
 from .raster_simulation import RasterSimulation
-from .raster_protocol import resolve_raster_request
+from .raster_protocol import load_raster_trigger_settings, resolve_raster_request
 from .matlab_bridge import (
     ExperimentContext,
     MachineConfig,
@@ -1095,18 +1095,50 @@ class ScanImageControlWidget(QWidget):
         dialog.setWindowTitle(f"Raster stimulation DAQ config — {path_name}")
         dialog.resize(700, 560)
         layout = QVBoxLayout(dialog)
+        settings_box = QGroupBox("UDP raster trigger settings (stored in config.ini)")
+        settings_layout = QFormLayout(settings_box)
+        settings = load_raster_trigger_settings(self.repo_root)
+        external = QCheckBox("Externally triggered")
+        external.setChecked(settings["external_trigger"])
+        source = QLineEdit(settings["external_arm_source"])
+        source.setPlaceholderText("e.g. /PXI1Slot4/PFI0")
+        settings_layout.addRow("Trigger mode", external)
+        settings_layout.addRow("External arm source", source)
+        layout.addWidget(settings_box)
         text = QPlainTextEdit()
         text.setReadOnly(True)
         text.setPlainText(json.dumps(result, indent=2, sort_keys=True, default=str))
         layout.addWidget(text)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(dialog.reject)
-        buttons.accepted.connect(dialog.accept)
+        buttons = QDialogButtonBox()
+        save = buttons.addButton("Save settings", QDialogButtonBox.ButtonRole.AcceptRole)
+        close = buttons.addButton(QDialogButtonBox.StandardButton.Close)
+        save.clicked.connect(
+            lambda: self._save_raster_trigger_settings(
+                external.isChecked(), source.text(), dialog
+            )
+        )
+        close.clicked.connect(dialog.reject)
         layout.addWidget(buttons)
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
         self._raster_daq_dialog = dialog
+
+    def _save_raster_trigger_settings(self, external: bool, source: str, dialog: QDialog) -> None:
+        config_path = self.repo_root / "config.ini"
+        config = configparser.ConfigParser()
+        config.read(config_path, encoding="utf-8")
+        if not config.has_section("raster"):
+            config.add_section("raster")
+        config.set("raster", "external_trigger", "true" if external else "false")
+        config.set("raster", "external_arm_source", source.strip())
+        with config_path.open("w", encoding="utf-8") as handle:
+            config.write(handle)
+        self.signals.log_message.emit(
+            f"[raster] saved UDP trigger settings: external_trigger={external}, "
+            f"external_arm_source={source.strip() or '<unset>'}"
+        )
+        dialog.accept()
 
     def _handle_raster_udp_message(self, path_name, payload, address):
         message = self._extract_json_command(payload)
@@ -1123,7 +1155,11 @@ class ScanImageControlWidget(QWidget):
                     result = self.run_raster(path_name, "status" if action == "raster_status" else "stop")
                     reply.update(status="ready", idle=not result.get("armed", False), raster=result)
                 elif action in {"opto_stimulus", "opto", "raster_stimulus", "raster_describe"}:
-                    design, duration, identity = resolve_raster_request(command, self.schema_root)
+                    design, duration, identity = resolve_raster_request(
+                        command,
+                        self.schema_root,
+                        trigger_settings=load_raster_trigger_settings(self.repo_root),
+                    )
                     if action == "raster_describe":
                         reply.update(status="ready", duration_s=duration, **identity)
                     else:

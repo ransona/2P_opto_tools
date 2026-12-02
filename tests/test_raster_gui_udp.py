@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtGui import QFont, QFontDatabase
 
 from opto_schema_gui import matlab_bridge
+from opto_schema_gui import scanimage_control
 from opto_schema_gui.models import ExperimentProject
 from opto_schema_gui.raster_widget import RasterWidget
 from opto_schema_gui.scanimage_control import PathRuntime, ScanImageControlWidget
@@ -55,6 +56,11 @@ def gui(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         ScanImageControlWidget, "_resource_monitor_worker", lambda self: None
+    )
+    monkeypatch.setattr(
+        scanimage_control,
+        "load_raster_trigger_settings",
+        lambda root: {"external_trigger": False, "external_arm_source": ""},
     )
     monkeypatch.setattr(
         ScanImageControlWidget,
@@ -284,8 +290,9 @@ def test_named_schema_pattern_duration_and_trigger_override_udp(gui):
         request.update(external_trigger=True, external_arm_source="/PXI1Slot4/PFI0")
         sock.send(json.dumps(request).encode())
         armed = receive(app, sock)
-        assert armed["status"] == "ready" and armed["raster"]["armed"]
-        assert armed["raster"]["externalArmSource"] == "/PXI1Slot4/PFI0"
+        # UDP fields cannot override the opto GUI trigger settings.
+        assert armed["status"] == "ready" and armed["raster"]["completed"]
+        assert armed["raster"]["externalArmSource"] == ""
         sock.send(json.dumps(dict(action="raster_stop")).encode())
         assert receive(app, sock)["idle"]
 
@@ -347,7 +354,6 @@ def test_complete_bvgui_run_against_raster_gui(gui, tmp_path, monkeypatch):
                             schema_name="Raster commissioning test",
                             pattern_name="alternating_stripes",
                             common_schema="true",
-                            external_trigger="0",
                         ),
                     )
                 ]

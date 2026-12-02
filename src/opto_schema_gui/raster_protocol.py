@@ -1,9 +1,26 @@
 """Resolve raster schemas using the existing SLM root/mouse/name convention."""
 
+import configparser
+from pathlib import Path
+
 from .raster_schema import load_raster_schema, raster_schema_path
 
 
-def resolve_raster_request(message, root):
+def load_raster_trigger_settings(root):
+    config = configparser.ConfigParser()
+    config.read(Path(root) / "config.ini", encoding="utf-8")
+    section = config["raster"] if config.has_section("raster") else None
+    try:
+        external = section.getboolean("external_trigger", fallback=False) if section else False
+    except ValueError as exc:
+        raise ValueError("[raster] external_trigger must be true or false") from exc
+    return {
+        "external_trigger": external,
+        "external_arm_source": section.get("external_arm_source", fallback="").strip() if section else "",
+    }
+
+
+def resolve_raster_request(message, root, trigger_settings=None):
     if not isinstance(message, dict):
         raise ValueError(
             "Raster playback requires a named schema request; duration belongs to the schema pattern"
@@ -30,12 +47,16 @@ def resolve_raster_request(message, root):
     name = message.get("pattern_name") or schema.selected_pattern
     stimulus = schema.effective_stimulus(name)
     design = stimulus.design
-    # bvGUI supplies this field explicitly (and defaults it to true). Keep
-    # generic UDP clients backward-compatible when they omit the field.
-    external = message.get("external_trigger", False)
-    if not isinstance(external, bool):
-        raise ValueError("external_trigger must be a JSON boolean")
-    source = str(message.get("external_arm_source", design.external_arm_source)).strip()
+    if trigger_settings is None:
+        # Direct library callers retain the old optional override. The live
+        # GUI UDP path always passes its config.ini settings explicitly.
+        external = message.get("external_trigger", False)
+        if not isinstance(external, bool):
+            raise ValueError("external_trigger must be a JSON boolean")
+        source = str(message.get("external_arm_source", design.external_arm_source)).strip()
+    else:
+        external = trigger_settings["external_trigger"]
+        source = trigger_settings["external_arm_source"]
     if external and not source:
         raise ValueError(
             "External triggering requires a saved or requested physical TTL terminal"
