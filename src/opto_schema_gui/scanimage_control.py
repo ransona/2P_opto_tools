@@ -1414,7 +1414,7 @@ class ScanImageControlWidget(QWidget):
 
         select.clicked.connect(analyze)
         self.raster_calibration_ready.connect(
-            lambda name, result: output.appendPlainText(json.dumps(result, indent=2, default=str))
+            lambda name, result: output.appendPlainText(self._format_raster_calibration_feedback(result))
             if name == path_name else None
         )
         dialog.show()
@@ -1466,6 +1466,32 @@ class ScanImageControlWidget(QWidget):
             self._raster_calibration_result_dialog = dialog
         except Exception as exc:
             self.signals.log_message.emit(f"[{path_name}] Raster calibration image preview unavailable: {exc}")
+
+    @staticmethod
+    def _format_raster_calibration_feedback(result: object) -> str:
+        if not isinstance(result, dict):
+            return str(result)
+        stage = result.get("stage", "update")
+        if stage == "prepared":
+            status = result.get("status", {})
+            if isinstance(status, dict):
+                zoom = status.get("calibrationZoom", "?")
+                duration = float(status.get("stimDurationS", 0) or 0)
+                phase = float(status.get("scanPhaseCorrectionS", 0) or 0) * 1e6
+                return f"Center strip prepared and armed — zoom={zoom}, duration={duration:g}s, phase={phase:+.3f} µs"
+            return "Center strip prepared and armed"
+        if stage == "grab_started":
+            channels = ",".join(map(str, result.get("channels", [])))
+            return f"Calibration Grab started — channels={channels}, output={result.get('output_dir', '')}"
+        if stage == "fit":
+            fit = result.get("fit", {})
+            return (
+                f"Calibration fit — offset={float(fit.get('offsetDeltaS', 0))*1e6:+.3f} µs, "
+                f"frame={float(fit.get('frameDeltaS', 0))*1e6:+.3f} µs, "
+                f"line={float(fit.get('lineDeltaS', 0))*1e9:+.3f} ns, "
+                f"residual={float(fit.get('fitResidualS', 0))*1e6:.3f} µs"
+            )
+        return f"Calibration {stage}"
 
     def _save_raster_trigger_settings(self, external: bool, source: str, dialog: QDialog) -> None:
         config_path = self.repo_root / "config.ini"
