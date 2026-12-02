@@ -30,6 +30,8 @@ def resolve_raster_request(message, root):
     name = message.get("pattern_name") or schema.selected_pattern
     stimulus = schema.effective_stimulus(name)
     design = stimulus.design
+    # bvGUI supplies this field explicitly (and defaults it to true). Keep
+    # generic UDP clients backward-compatible when they omit the field.
     external = message.get("external_trigger", False)
     if not isinstance(external, bool):
         raise ValueError("external_trigger must be a JSON boolean")

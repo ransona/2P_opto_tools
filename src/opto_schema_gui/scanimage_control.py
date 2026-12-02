@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -1052,6 +1053,7 @@ class RepoVersionDialog(QDialog):
 
 class ScanImageControlWidget(QWidget):
     raster_result_ready = pyqtSignal(str, str, object)
+    raster_daq_status_ready = pyqtSignal(str, object)
     raster_udp_message = pyqtSignal(str, bytes, tuple)
 
     def raster_library(self, path_name):
@@ -1072,6 +1074,39 @@ class ScanImageControlWidget(QWidget):
             self.raster_result_ready.emit(path_name, action, result)
             self.signals.log_message.emit(f"[{path_name}] raster {action}: {json.dumps(result)}")
             return result
+
+    def _request_raster_daq_config(self) -> None:
+        """Fetch the selected path's live raster DAQ routing off the UI thread."""
+        index = self.path_tabs.currentIndex()
+        if index < 0:
+            QMessageBox.information(self, "Raster DAQ config", "No ScanImage path is available.")
+            return
+        path_name = self.path_tabs.tabText(index)
+        self._spawn_action(path_name, "read raster DAQ config", self._read_raster_daq_config)
+
+    def _read_raster_daq_config(self, path_name: str) -> None:
+        result = self.run_raster(path_name, "status")
+        self.raster_daq_status_ready.emit(path_name, result)
+
+    def _show_raster_daq_config(self, path_name: str, result: object) -> None:
+        if not isinstance(result, dict):
+            result = {"status": result}
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Raster stimulation DAQ config — {path_name}")
+        dialog.resize(700, 560)
+        layout = QVBoxLayout(dialog)
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText(json.dumps(result, indent=2, sort_keys=True, default=str))
+        layout.addWidget(text)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
+        layout.addWidget(buttons)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        self._raster_daq_dialog = dialog
 
     def _handle_raster_udp_message(self, path_name, payload, address):
         message = self._extract_json_command(payload)
@@ -1152,6 +1187,7 @@ class ScanImageControlWidget(QWidget):
         self.signals.waveform_test_result.connect(lambda *_: None)
         self.signals.udp_message.connect(self._handle_udp_message)
         self.raster_udp_message.connect(self._handle_raster_udp_message)
+        self.raster_daq_status_ready.connect(self._show_raster_daq_config)
         self.signals.remote_prompt_response.connect(self._handle_remote_prompt_response)
         self.signals.matlab_session_lost.connect(self._show_matlab_session_lost_prompt)
         self.signals.show_connecting_dialog.connect(self._show_connecting_dialog)
@@ -2824,6 +2860,7 @@ class ScanImageControlWidget(QWidget):
         self.test_prep_patterns_btn = QPushButton("Test Photostim")
         self.test_stim_waveform_btn = QPushButton("Test stim waveform")
         self.test_stim_waveform_external_btn = QPushButton("Test stim waveform ext")
+        self.show_raster_daq_btn = QPushButton("Show raster DAQ config")
         self.start_config_btn.setStyleSheet("color: #15803d;")
         self.stop_config_btn.setStyleSheet("color: #b91c1c;")
         for button in (
@@ -2835,6 +2872,7 @@ class ScanImageControlWidget(QWidget):
             self.test_prep_patterns_btn,
             self.test_stim_waveform_btn,
             self.test_stim_waveform_external_btn,
+            self.show_raster_daq_btn,
         ):
             buttons_row.addWidget(button)
         buttons_row.addStretch(1)
@@ -2910,6 +2948,7 @@ class ScanImageControlWidget(QWidget):
         self.test_prep_patterns_btn.clicked.connect(self._open_photostim_test_dialog)
         self.test_stim_waveform_btn.clicked.connect(self._run_test_stim_waveform)
         self.test_stim_waveform_external_btn.clicked.connect(self._run_test_stim_waveform_external)
+        self.show_raster_daq_btn.clicked.connect(self._request_raster_daq_config)
         self.clear_log_btn.clicked.connect(self._clear_all_logs)
         self.clear_all_logs_btn.clicked.connect(self._clear_all_logs)
         self.export_diagnostic_log_btn.clicked.connect(self._export_diagnostic_log)

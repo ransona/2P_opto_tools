@@ -18,6 +18,16 @@ class RasterSimulation:
             outputMode="stimulation",
             staticHigh=False,
             counterRunning=False,
+            outputDevice="PXI1Slot4",
+            outputChannel="port0/line7",
+            counterDevice="PXI1Slot4",
+            counterID=0,
+            monitorCounterID=1,
+            armGateCounterID=2,
+            counterOutput="/PXI1Slot4/Ctr0InternalOutput",
+            frameClockTerminal="/PXI1Slot3/PXI_Trig1",
+            volumePulseTerminal="/PXI1Slot4/PFI11",
+            sampleClockSource="/PXI1Slot4/PXI_Trig6",
         )
         self.design = None
         self.scan_config = dict(
