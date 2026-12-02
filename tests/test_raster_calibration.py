@@ -8,7 +8,8 @@ from opto_schema_gui.scanimage_control import ScanImageControlWidget
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("drift_pixels", [0, 1])
-def test_known_bar_delay(tmp_path, reverse, drift_pixels):
+@pytest.mark.parametrize("intensity", [20, 1000])
+def test_known_bar_delay(tmp_path, reverse, drift_pixels, intensity):
     width, height = 512, 512
     path = tmp_path / "calibration.tif"
     with tifffile.TiffWriter(path) as writer:
@@ -21,7 +22,7 @@ def test_known_bar_delay(tmp_path, reverse, drift_pixels):
                     backward = reverse ^ (row % 2 == 1)
                     shift = 20 + (frame - 1) * drift_pixels
                     center = 256 + (-shift if backward else shift)
-                    image[row, center - 50:center + 50] = 1000
+                    image[row, center - 50:center + 50] = intensity
             writer.write(image, description=f"frameNumberAcquisition = {frame}", metadata=None)
     timing = dict(bidirectional=True, mroiEnable=False, pixelsPerLine=width,
                   linesPerFrame=height, framesPerVolume=5, sampleRateAcq=1e7,
