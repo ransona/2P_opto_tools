@@ -272,3 +272,17 @@ def test_complete_bvgui_run_against_raster_gui(gui, tmp_path, monkeypatch):
     assert "error" not in outcome, outcome
     assert outcome["artifacts"].stim_mat_path.exists()
     assert [call[0][1] for call in calls] == ["capture", "stimulate", "status", "stop"]
+
+
+def test_gui_restart_closes_session_before_launching_replacement(gui, monkeypatch):
+    app, control, widget, path, calls = gui
+    runtime = control._runtimes["Raster"]
+    events = []
+    runtime.session = SimpleNamespace(simulated=False, exit_and_wait=lambda: events.append("exit"),
+                                      stop=lambda: events.append("disconnect"))
+    monkeypatch.setattr(control, "_ensure_session", lambda *a, **k: runtime)
+    monkeypatch.setattr(control, "_stop_listener", lambda *a: events.append("listeners"))
+    monkeypatch.setattr(control, "_launch_path", lambda *a: events.append("launch"))
+    control._restart_path("Raster")
+    assert events == ["exit", "disconnect", "listeners", "launch"]
+    assert runtime.session is None

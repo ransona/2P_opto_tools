@@ -229,6 +229,11 @@ class MatlabSession:
             return self._eval_via_engine(command, timeout_s)
         raise MatlabSessionError(f"MATLAB session '{self.config.name}' is not running.")
 
+    def exit_and_wait(self, timeout_s=20):
+        if self._udp_workspace is None:
+            raise MatlabSessionError("Restart requires an attached UDP workspace")
+        return self._udp_workspace.exit_and_wait(timeout_s)
+
     def queue_grab(self) -> list[str]:
         if self.simulated:
             return ["Simulated Grab requested through event listener"]

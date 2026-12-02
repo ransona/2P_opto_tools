@@ -103,3 +103,59 @@ def test_busy_workspace_does_not_spawn_second_matlab(tmp_path, monkeypatch):
         with pytest.raises(MatlabSessionError, match="occupied"):
             session.start("launch")
         assert session.process is None
+
+
+def test_exit_is_queued_outside_event_callback(tmp_path, monkeypatch):
+    token_file = tmp_path / "token"
+    token_file.write_text("test-token")
+    control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    event = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    control.bind(("127.0.0.1", 0))
+    event.bind(("127.0.0.1", 0))
+    session = UdpWorkspace(SimpleNamespace(workspace_token_file=str(token_file),
+        workspace_port=control.getsockname()[1], workspace_event_port=event.getsockname()[1]))
+    monkeypatch.setattr(session, "eval", lambda *args: [])
+    packets = []
+    def close():
+        packets.append(event.recvfrom(65535)[0].decode())
+        control.close()
+        event.close()
+    thread = threading.Thread(target=close)
+    thread.start()
+    session.exit_and_wait(timeout_s=2)
+    thread.join()
+    assert len(packets) == 1
+    assert packets[0].startswith("test-token NOWAIT javaMethod('consoleEval'")
+    assert "exit(''force'');" in packets[0]
+
+
+def test_windows_launcher_success_exit_does_not_abort_startup(tmp_path, monkeypatch):
+    import opto_schema_gui.workspace_udp as transport
+    config = SimpleNamespace(hsi_variable="hSI", raster_enabled=False, workspace_port=0,
+        matlab_executable="matlab.exe", matlab_flags=[], directory=tmp_path, startup_timeout_s=1)
+    session = UdpWorkspace(config)
+    calls = []
+    def evaluate(*args):
+        calls.append(args)
+        if len(calls) <= 2:
+            raise MatlabSessionError("Not ready")
+        return ["WORKSPACE_READY"]
+    monkeypatch.setattr(session, "eval", evaluate)
+    monkeypatch.setattr(transport.subprocess, "Popen", lambda *a, **k: SimpleNamespace(poll=lambda: 0))
+    assert session.start("run('launch.m')") is False
+
+
+def test_raster_grab_waits_for_return_and_volume_edge(tmp_path, monkeypatch):
+    token_file = tmp_path / "token"
+    token_file.write_text("test-token")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as event:
+        event.bind(("127.0.0.1", 0))
+        session = UdpWorkspace(SimpleNamespace(workspace_token_file=str(token_file),
+            workspace_event_port=event.getsockname()[1], raster_enabled=True, command_timeout_s=1))
+        snapshots = iter([[], ['GUI_GRAB {"returned":false,"state":"grab","count":0,"error":""}'],
+                          ['GUI_GRAB {"returned":true,"state":"grab","count":1,"error":""}']])
+        monkeypatch.setattr(session, "eval", lambda *a: next(snapshots))
+        assert "aligned volume clock confirmed" in session.queue_grab()[0]
+        payload = event.recvfrom(65535)[0].decode()
+        assert payload.count("hSI.startGrab") == 1
+        assert "optoGuiGrabStartReturned=true" in payload

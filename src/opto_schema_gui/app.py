@@ -3781,6 +3781,13 @@ class MainWindow(QMainWindow):
 
     def _remote_set_state(self, values: dict[str, object]) -> dict[str, object]:
         applied: dict[str, object] = {}
+        if "schema_type" in values:
+            schema_type = str(values["schema_type"])
+            if schema_type not in {"slm", "raster_stim"}:
+                raise ValueError("schema_type must be slm or raster_stim")
+            self.schema_type_tabs.setCurrentIndex(1 if schema_type == "raster_stim" else 0)
+            self.main_tabs.setCurrentWidget(self.schema_type_tabs)
+            applied["schema_type"] = schema_type
         if "main_tab" in values:
             applied["main_tab"] = self._set_main_tab(values["main_tab"])
         if "animal_id" in values:
@@ -3848,10 +3855,30 @@ class MainWindow(QMainWindow):
             },
             "schema": self._schema_state(),
             "scanimage": self.scanimage_control.get_remote_state(),
+            "raster_schema": {"name": self.raster_widget.schema.name,
+                              "path": str(self.raster_widget.schema_path or ""),
+                              "pattern": self.raster_widget.saved.currentText(),
+                              "status": self.raster_widget.status.toPlainText()},
         }
 
     def _remote_invoke(self, command: str, payload: dict[str, object]) -> dict[str, object]:
         normalized = command.strip().lower()
+        if normalized == "show_window":
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            return {"shown": True}
+        if normalized == "raster_open_schema":
+            from .raster_schema import load_raster_schema
+            path = Path(str(payload.get("schema_path", "")))
+            load_raster_schema(path)
+            self.raster_widget.open_schema(path)
+            self.schema_type_tabs.setCurrentIndex(1)
+            self.main_tabs.setCurrentWidget(self.schema_type_tabs)
+            return {"schema_path": str(path)}
+        if normalized in {"raster_capture", "raster_prep", "raster_arm", "raster_trigger", "raster_stop", "raster_status", "raster_reset"}:
+            self.raster_widget.action(normalized.removeprefix("raster_"))
+            return {"started": True}
         if normalized == "save_schema_default":
             return {"ok": self._save_schema_to_default(force=True)}
         if normalized == "ensure_schema_path":

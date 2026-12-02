@@ -3877,6 +3877,9 @@ class ScanImageControlWidget(QWidget):
         if normalized in {"launch_path", "start_path"}:
             self._spawn_action(path_name, f"Launching path: {path_name}", self._launch_path)
             return {"started": True}
+        if normalized == "restart_path":
+            self._spawn_action(path_name, "Restarting MATLAB through GUI", self._restart_path)
+            return {"started": True}
         if normalized == "stop_path":
             self._spawn_action(path_name, "stop path", self._stop_path)
             return {"started": True}
@@ -3948,6 +3951,10 @@ class ScanImageControlWidget(QWidget):
         inspect_slm_btn = QPushButton("Inspect SLM")
         start_listener_btn = QPushButton("Start Listener")
         stop_listener_btn = QPushButton("Stop Listener")
+        if runtime.path_config.workspace_transport == "udp":
+            restart_btn = QPushButton("Restart MATLAB")
+            restart_btn.clicked.connect(lambda _, name=path_name: self._spawn_action(name, "Restart MATLAB", self._restart_path))
+            buttons_layout.addWidget(restart_btn)
         for button in [
             launch_btn,
             acquire_btn,
@@ -4307,6 +4314,23 @@ class ScanImageControlWidget(QWidget):
             self._configure_online_analysis_if_possible()
         except Exception as exc:
             self.signals.log_message.emit(f"[online analysis] launch hook warning: {exc}")
+
+    def _restart_path(self, path_name):
+        runtime = self._ensure_session(path_name, allow_session_loss_reconnect=True)
+        if runtime.path_config.workspace_transport != "udp":
+            raise MatlabSessionError("Restart MATLAB is available for UDP workspace configurations")
+        with runtime.lock:
+            runtime.status = "restarting"
+            self.signals.path_status.emit(path_name, runtime.status)
+            if not runtime.session.simulated:
+                forced = runtime.session.exit_and_wait()
+                if forced:
+                    self.signals.log_message.emit(f"[{path_name}] MATLAB desktop required forced exit after raster tasks were shut down")
+            runtime.session.stop()
+            runtime.session = None
+            runtime.launched = False
+        self._stop_listener(path_name)
+        self._launch_path(path_name)
 
     def _stop_path(self, path_name: str) -> None:
         runtime = self._runtimes[path_name]

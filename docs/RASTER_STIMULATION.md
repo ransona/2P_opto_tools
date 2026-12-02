@@ -51,6 +51,31 @@ idle; Python then sends `GRAB` through the event endpoint. Stop runs the stop
 script and aborts stimulation/acquisition. Disconnecting releases the raster
 controller's owned DAQ tasks and leaves MATLAB open.
 
+For a complete MATLAB restart, use **Restart MATLAB** on the path's action
+panel, or send GUI control UDP on port 1816:
+
+```json
+{"action":"invoke","command":"restart_path","path_name":"Raster"}
+```
+
+The GUI checks that ScanImage is idle, shuts down raster-owned tasks, queues
+MATLAB exit outside the UDP receive callback, and waits for the exact old
+process to finish before launching a replacement. If R2019b hangs during
+desktop teardown, this explicit restart terminates that already-stopped
+process after a bounded wait. A normal **Stop Path** only disconnects.
+Windows' MATLAB launcher may exit successfully before its child is ready;
+the GUI waits for workspace readiness rather than treating that as failure.
+
+Acquisition READY waits for `startGrab` to return and one aligned volume edge.
+This avoids preparing against transient scan timing during startup. The Grab
+command is still sent once through the event endpoint; only status reads poll.
+
+The GUI control endpoint also supports `raster_open_schema` (with
+`schema_path`), `raster_capture`, `raster_prep`, `raster_arm`, `raster_trigger`,
+`raster_stop`, `raster_status`, and `raster_reset` as `invoke` commands. Set
+`schema_type: "raster_stim"` with `set_state` to show the raster designer, or
+invoke `show_window` to raise the GUI.
+
 An existing MATLAB session can be attached through its raster workspace
 listener. Custom masks require the updated controller; if an older controller
 is already instantiated, restart MATLAB using this configuration before using
