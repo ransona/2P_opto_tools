@@ -1078,8 +1078,31 @@ class ScanImageControlWidget(QWidget):
                     raster_command(action, design, duration),
                     timeout_s=runtime.path_config.command_timeout_s))
             self.raster_result_ready.emit(path_name, action, result)
-            self.signals.log_message.emit(f"[{path_name}] raster {action}: {json.dumps(result)}")
+            self.signals.log_message.emit(
+                f"[{path_name}] raster {action}: {self._compact_raster_status(result)}"
+            )
             return result
+
+    @staticmethod
+    def _compact_raster_status(result: object) -> str:
+        if not isinstance(result, dict):
+            return str(result)
+        fields = []
+        if result.get("completed"):
+            fields.append("playback=completed")
+        elif result.get("generatedWaveformPlays", 0):
+            fields.append("playback=started")
+        elif result.get("armed"):
+            fields.append("playback=armed_waiting_for_volume")
+        for key in ("pattern", "outputMode", "prepared", "armed", "stimDurationS",
+                    "requestedVolumes", "volumeTriggerCount", "generatedWaveformPlays",
+                    "completed", "lastError"):
+            if key in result and result[key] not in (None, ""):
+                value = result[key]
+                if isinstance(value, float):
+                    value = f"{value:g}"
+                fields.append(f"{key}={value}")
+        return " ".join(fields) or "status=ready"
 
     def capture_raster_display_frames(self, path_name):
         """Copy one rolling-average channel-1 frame per plane from MATLAB."""
