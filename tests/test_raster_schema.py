@@ -49,11 +49,11 @@ def test_invalid_raster_schema_rejected(tmp_path, mutation):
         load_raster_schema(path)
 
 
-def test_lifecycle_rejects_out_of_order_and_duplicate_trigger():
+def test_lifecycle_rejects_out_of_order_and_removed_trigger():
     simulation = RasterSimulation()
     with pytest.raises(ValueError, match="PREP"):
         simulation.execute("arm")
-    with pytest.raises(ValueError, match="PREP"):
+    with pytest.raises(ValueError, match="removed"):
         simulation.execute("trigger")
     stimulus = RasterSchema().patterns["checkerboard_100"]
     stimulus.design.scan = simulation.execute("capture")
@@ -61,10 +61,27 @@ def test_lifecycle_rejects_out_of_order_and_duplicate_trigger():
     simulation.execute("arm")
     with pytest.raises(ValueError, match="already armed"):
         simulation.execute("prep", stimulus.design)
-    simulation.execute("trigger")
-    with pytest.raises(ValueError, match="one Trigger"):
+    with pytest.raises(ValueError, match="removed"):
         simulation.execute("trigger")
     assert simulation.execute("stop")["armed"] is False
+
+
+def test_physical_ttl_mode_waits_and_legacy_simulator_migrates():
+    from opto_schema_gui.raster import RasterDesign, raster_command
+
+    old = RasterDesign(simulate_external_ttl=True, external_trigger_enabled=True)
+    assert old.options()["externalArmSource"] == ""
+    assert not old.options()["simulateExternalTTL"]
+    with pytest.raises(ValueError, match="Unknown raster action"):
+        raster_command("trigger")
+    simulation = RasterSimulation()
+    design = RasterDesign(external_arm_source="/PXI1Slot4/PFI0", external_trigger_enabled=True,
+                          scan=simulation.execute("capture"))
+    simulation.execute("prep", design)
+    simulation.execute("arm")
+    waiting = simulation.execute("status", acquiring=True)
+    assert waiting["armed"] and waiting["generatedSamples"] == 0
+    assert waiting["waitingForExternalSequence"]
 
 
 @pytest.mark.parametrize(

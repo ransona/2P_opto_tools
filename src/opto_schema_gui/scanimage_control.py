@@ -1178,6 +1178,13 @@ class ScanImageControlWidget(QWidget):
         # zoom result is not contaminated by an earlier line-phase policy.
         with runtime.lock:
             runtime.session.eval("clear optoRasterCommand;", timeout_s=runtime.path_config.command_timeout_s)
+            if not runtime.session.simulated:
+                runtime.session.eval(
+                    f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'grab'),"
+                    "'Start the calibration Grab before preparing the strip'); "
+                    "assert(~photoStimVolumeController.armed,'Stop the previous stimulation first'); "
+                    "rasterPhaseCorrectedClock('enable');",
+                    timeout_s=runtime.path_config.command_timeout_s)
         scan = runtime.raster_simulation.scan_config if runtime.session.simulated else {}
         if not scan:
             lines = runtime.session.eval(
@@ -1195,6 +1202,15 @@ class ScanImageControlWidget(QWidget):
         )
         result = self.run_raster(path_name, "stimulate", design, 5.0)
         result = dict(result)
+        if not runtime.session.simulated:
+            lines = runtime.session.eval(
+                "disp(['RASTER_CAL_TIMING ' jsonencode(photoStimVolumeController.timing)]);",
+                timeout_s=runtime.path_config.command_timeout_s,
+            )
+            scan = next((json.loads(line[len('RASTER_CAL_TIMING '):])
+                         for line in lines if line.startswith('RASTER_CAL_TIMING ')), {})
+            if not scan or "clockPhaseCorrection" not in scan:
+                raise MatlabSessionError("Calibration playback did not use a verified phase-corrected clock")
         result["calibrationZoom"] = scan.get("scanZoomFactor", "unknown")
         # Keep the exact timing snapshot used to build the calibration waveform
         # so the TIFF analysis can run locally in Python without re-reading or
@@ -1216,10 +1232,12 @@ class ScanImageControlWidget(QWidget):
         command = (
             f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle'),"
             "'ScanImage must be idle before resetting the calibration counter.'); "
-            "if exist('photoStimVolumeController','var') && "
-            "~isempty(photoStimVolumeController) && isvalid(photoStimVolumeController), "
-            "if photoStimVolumeController.armed, photoStimVolumeController.stop(); end; "
-            "photoStimVolumeController.resetVolumeCounter(); end; "
+            "global photoStimVolumeController; "
+            "if isempty(photoStimVolumeController) || ~isvalid(photoStimVolumeController), "
+            "photoStimVolumeController=PhotoStimVolumeController(hSI); end; "
+            "photoStimVolumeController.stop(); "
+            "photoStimVolumeController.resetVolumeCounter(); "
+            "rasterPhaseCorrectedClock('enable'); "
             "disp('RASTER_CAL_COUNTER_RESET');"
         )
         with runtime.lock:
@@ -1422,44 +1440,147 @@ class ScanImageControlWidget(QWidget):
             f"{runtime.path_config.hsi_variable}.hChannels.channelSave={channel_mask}; "
             f"{runtime.path_config.hsi_variable}.hScan2D.logFilePath={matlab_string(output_dir)}; "
             f"{runtime.path_config.hsi_variable}.hScan2D.logFileStem={matlab_string(stem)}; "
-            f"try; {runtime.path_config.hsi_variable}.hStackManager.numVolumes=max(1,round(photoStimVolumeController.requestedVolumes+1)); disp(['RASTER_CAL_VOLUMES ' num2str({runtime.path_config.hsi_variable}.hStackManager.numVolumes)]); catch ME; disp(['RASTER_CAL_VOLUMES_ERROR ' ME.message]); end; "
+            f"{runtime.path_config.hsi_variable}.hStackManager.numVolumes=max(10,ceil(30/"
+            f"({runtime.path_config.hsi_variable}.hRoiManager.scanFramePeriod*"
+            f"{runtime.path_config.hsi_variable}.hStackManager.numFramesPerVolumeWithFlyback))+3); "
             "disp('RASTER_CAL_LOGGING_READY');"
         )
         with runtime.lock:
             lines = runtime.session.eval(command, timeout_s=runtime.path_config.command_timeout_s)
-            grab_lines = runtime.session.queue_grab(allow_armed_raster=True)
+            # queue_grab confirms startGrab returned AND fresh hardware volume
+            # edges before allowing phase measurement / stimulation PREP.
+            grab_lines = runtime.session.queue_grab()
         self.raster_calibration_ready.emit(path_name, {"stage": "grab_started", "lines": lines + grab_lines, "output_dir": output_dir, "stem": stem, "channels": channel_values})
 
-    def _acquire_raster_calibration_tif(self, path_name: str) -> tuple[str, int, int]:
-        """Acquire one logged center-strip TIFF and return its page range."""
+    @staticmethod
+    def _raster_calibration_interval(snapshot: dict) -> tuple[int, int] | None:
+        """Infer playback's first frame from consistent hardware counters.
+
+        Reject readings crossing a volume edge or too close to a record edge.
+        The divider's count k identifies acquired frame 1+k*N (first edge N+1).
+        """
+        numeric = ("before", "after", "samples", "volumeTicks", "frameTicks", "planes", "expected", "guardTicks")
+        if any(not isinstance(snapshot.get(key), (int, float)) or not math.isfinite(snapshot[key])
+               for key in numeric):
+            return None
+        before, after = snapshot["before"], snapshot["after"]
+        samples = snapshot["samples"]
+        vt, ft, planes = snapshot["volumeTicks"], snapshot["frameTicks"], snapshot["planes"]
+        if not snapshot["armed"] or snapshot["completed"] or before != after:
+            return None
+        if vt <= 0 or ft <= 0 or not 0 < samples < snapshot["expected"]:
+            return None
+        remainder = samples % vt
+        if remainder < 64 or remainder > vt - 64:
+            return None
+        start_count = int(before) - int(samples // vt)
+        if start_count < 1:
+            return None
+        first_frame = 1 + start_count * int(planes)
+        # Skip the initial frame and final partial/guarded frame. Return an
+        # inclusive range of complete frames from the known active record.
+        last_frame = first_frame + int((snapshot["expected"] - snapshot["guardTicks"]) // ft) - 1
+        if last_frame <= first_frame:
+            raise MatlabSessionError("Calibration record has too few complete frames")
+        return first_frame, last_frame
+
+    def _wait_raster_calibration_idle(self, path_name: str) -> None:
+        runtime = self._ensure_session(path_name)
+        if runtime.session.simulated:
+            return
+        deadline = time.monotonic() + 60
+        settled = None
+        while time.monotonic() < deadline:
+            lines = runtime.session.eval(
+                f"disp(['RASTER_CAL_IDLE ' jsonencode(struct('state',{runtime.path_config.hsi_variable}.acqState,"
+                f"'moving',any({runtime.path_config.hsi_variable}.hMotors.moveInProgress)))]);",
+                timeout_s=min(5, runtime.path_config.command_timeout_s))
+            state = next((json.loads(line[len('RASTER_CAL_IDLE '):])
+                          for line in lines if line.startswith('RASTER_CAL_IDLE ')), None)
+            if not state or state['state'].lower() != 'idle':
+                raise MatlabSessionError('Stop acquisition before calibration')
+            if not state['moving']:
+                if settled is None:
+                    settled = time.monotonic()
+                if time.monotonic() - settled >= .5:
+                    return
+            else:
+                settled = None
+            time.sleep(.1)
+        raise MatlabSessionError('Motor return move did not settle before calibration')
+
+    def _acquire_raster_calibration_tif(self, path_name: str) -> tuple[str, int, int, int]:
+        """Restore the acquisition configuration even when calibration fails."""
+        runtime = self._ensure_session(path_name)
+        hsi = runtime.path_config.hsi_variable
+        self._wait_raster_calibration_idle(path_name)
+        with runtime.lock:
+            runtime.session.eval(
+                f"assert(strcmpi({hsi}.acqState,'idle'),'Stop acquisition before calibration'); "
+                f"optoRasterCalRestoreState=struct('logging',{hsi}.hChannels.loggingEnable,"
+                f"'channels',{hsi}.hChannels.channelSave,'path',{hsi}.hScan2D.logFilePath,"
+                f"'stem',{hsi}.hScan2D.logFileStem,'volumes',{hsi}.hStackManager.numVolumes);",
+                timeout_s=runtime.path_config.command_timeout_s)
+        try:
+            return self._acquire_raster_calibration_tif_active(path_name)
+        finally:
+            with runtime.lock:
+                runtime.session.eval(
+                    "global photoStimVolumeController; photoStimVolumeController.stop(); "
+                    f"if ~strcmpi({hsi}.acqState,'idle'), {hsi}.abort(); end; "
+                    f"{hsi}.hChannels.loggingEnable=optoRasterCalRestoreState.logging; "
+                    f"{hsi}.hChannels.channelSave=optoRasterCalRestoreState.channels; "
+                    f"{hsi}.hScan2D.logFilePath=optoRasterCalRestoreState.path; "
+                    f"{hsi}.hScan2D.logFileStem=optoRasterCalRestoreState.stem; "
+                    f"{hsi}.hStackManager.numVolumes=optoRasterCalRestoreState.volumes;",
+                    timeout_s=runtime.path_config.command_timeout_s)
+
+    def _acquire_raster_calibration_tif_active(self, path_name: str) -> tuple[str, int, int, int]:
+        """Start Grab, correct electrical phase, then play and isolate the strip."""
         calibration_root = Path(r"V:\temp\raster_scan_calib")
         calibration_root.mkdir(parents=True, exist_ok=True)
         self._reset_raster_calibration_counter(path_name)
-        self._prepare_raster_calibration(path_name)
-        zoom = self._raster_calibration_timing.get(path_name, {}).get("calibrationZoom", "unknown")
-        zoom_text = str(zoom).replace(".", "p").replace("/", "_")
-        run_dir = calibration_root / f"zoom_{zoom_text}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        run_dir = calibration_root / f"phase_corrected_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
         run_dir.mkdir(parents=True, exist_ok=True)
         self._start_raster_calibration_grab(path_name, str(run_dir), "raster_calibration", "1")
+        self._prepare_raster_calibration(path_name)
         runtime = self._ensure_session(path_name)
+        hsi = runtime.path_config.hsi_variable
         deadline = time.monotonic() + max(60.0, runtime.path_config.command_timeout_s * 4)
         stop_requested = False
+        interval = None
         while time.monotonic() < deadline:
             lines = runtime.session.eval(
-                f"disp(['RASTER_CAL_STATE ' hSI.acqState]);",
+                f"disp(['RASTER_CAL_STATE ' {hsi}.acqState]);",
                 timeout_s=min(5.0, runtime.path_config.command_timeout_s),
             )
             state = next((line[len("RASTER_CAL_STATE "):].strip().lower() for line in lines if line.startswith("RASTER_CAL_STATE ")), "")
             if not stop_requested:
                 with runtime.lock:
                     raster_lines = runtime.session.eval(
-                        f"global photoStimVolumeController; disp(['RASTER_CAL_DONE ' jsonencode(photoStimVolumeController.status().completed)]);",
+                        "global photoStimVolumeController; "
+                        "cb=photoStimVolumeController.hMonitorTask.readCounterDataScalar(); "
+                        "cs=photoStimVolumeController.status(); "
+                        "ca=photoStimVolumeController.hMonitorTask.readCounterDataScalar(); "
+                        "ct=photoStimVolumeController.timing; "
+                        "disp(['RASTER_CAL_PLAYBACK ' jsonencode(struct('before',cb,'after',ca,"
+                        "'samples',cs.generatedSamples,'expected',cs.expectedSamples,"
+                        "'armed',cs.armed,'completed',cs.completed,'planes',ct.framesPerVolume,"
+                        "'volumeTicks',ct.volumeTicks,'frameTicks',ct.frameTicks,'guardTicks',ct.offGuardTicks))]);",
                         timeout_s=min(5.0, runtime.path_config.command_timeout_s),
                     )
-                if any(line.endswith("true") for line in raster_lines if line.startswith("RASTER_CAL_DONE ")):
+                snapshot = next((json.loads(line[len('RASTER_CAL_PLAYBACK '):])
+                                 for line in raster_lines if line.startswith('RASTER_CAL_PLAYBACK ')), None)
+                if snapshot is None:
+                    raise MatlabSessionError("No calibration hardware playback status returned")
+                if interval is None:
+                    interval = self._raster_calibration_interval(snapshot)
+                if snapshot["completed"]:
+                    if interval is None:
+                        raise MatlabSessionError("Could not establish calibration frame interval during playback")
                     with runtime.lock:
                         runtime.session.eval(
-                            f"if {runtime.path_config.hsi_variable}.active; {runtime.path_config.hsi_variable}.abort(); end;",
+                            f"if ~strcmpi({hsi}.acqState,'idle'), {hsi}.abort(); end;",
                             timeout_s=runtime.path_config.command_timeout_s,
                         )
                     stop_requested = True
@@ -1468,6 +1589,8 @@ class ScanImageControlWidget(QWidget):
             time.sleep(0.25)
         else:
             raise MatlabSessionError("Calibration Grab did not finish before timeout")
+        if interval is None or not stop_requested:
+            raise MatlabSessionError("Grab ended before calibration playback was verified complete")
         time.sleep(1.0)
         candidates = sorted(
             [*run_dir.glob("raster_calibration*.tif"), *run_dir.glob("raster_calibration*.tiff")],
@@ -1476,27 +1599,27 @@ class ScanImageControlWidget(QWidget):
         )
         if not candidates:
             raise FileNotFoundError(f"No calibration TIFF was written in {run_dir}")
-        tif_path = str(candidates[0])
-        stack = np.asarray(tifffile.imread(tif_path))
-        if stack.ndim == 2:
-            stack = stack[None, ...]
-        last_page = int(stack.shape[0])
-        first_frame = 1
-        try:
-            with tifffile.TiffFile(tif_path) as reader:
-                description = reader.pages[0].description or ""
-                import re
-                match = re.search(r"frameNumberAcquisition\s*=\s*(\d+)", description)
-                if match:
-                    first_frame = int(match.group(1))
-        except Exception:
-            pass
-        return tif_path, last_page, first_frame
+        import re
+        selections = []
+        for candidate in candidates:
+            with tifffile.TiffFile(candidate) as reader:
+                pages = []
+                for index, page in enumerate(reader.pages, 1):
+                    match = re.search(r'(?m)^frameNumberAcquisition\s*=\s*(\d+)', page.description or '')
+                    if match and interval[0] < int(match.group(1)) <= interval[1]:
+                        pages.append(index)
+                if len(pages) >= 3:
+                    selections.append((len(pages),str(candidate),pages[0],pages[-1]))
+        if not selections:
+            raise MatlabSessionError("No TIFF contains at least three complete stimulated frames")
+        _, tif_path, first_page, last_page = max(selections)
+        self._raster_calibration_timing[path_name]['playbackFrameInterval'] = list(interval)
+        return tif_path, first_page, last_page, interval[0]
 
     def _run_raster_calibration_once(self, path_name: str) -> None:
         """Run one center-strip calibration at the current zoom."""
-        tif_path, last_page, first_frame = self._acquire_raster_calibration_tif(path_name)
-        self._analyze_raster_calibration(path_name, tif_path, 1, last_page, first_frame)
+        tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name)
+        self._analyze_raster_calibration(path_name, tif_path, first_page, last_page, first_frame)
 
     def _run_raster_calibration_zoom_range(self, path_name: str, first_zoom: int, last_zoom: int) -> None:
         """Calibrate each integer zoom, then acquire confirmation TIFFs."""
@@ -1507,6 +1630,7 @@ class ScanImageControlWidget(QWidget):
         root.mkdir(parents=True, exist_ok=True)
         results = []
         for zoom in range(first_zoom, last_zoom + 1):
+            self._wait_raster_calibration_idle(path_name)
             with runtime.lock:
                 runtime.session.eval(
                     f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle'),'ScanImage must be idle before changing zoom.'); "
@@ -1517,11 +1641,11 @@ class ScanImageControlWidget(QWidget):
                     "assignin('base','optoRasterCalibrationByZoom',cal);",
                     timeout_s=runtime.path_config.command_timeout_s,
                 )
-            tif_path, last_page, first_frame = self._acquire_raster_calibration_tif(path_name)
-            fit = self._analyze_raster_calibration(path_name, tif_path, 1, last_page, first_frame, publish=False, store=True)
+            tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name)
+            fit = self._analyze_raster_calibration(path_name, tif_path, first_page, last_page, first_frame, publish=False, store=True)
             # PREP again now consumes the saved zoom-specific correction.
-            confirm_tif, confirm_last, confirm_first = self._acquire_raster_calibration_tif(path_name)
-            confirm_fit = self._analyze_raster_calibration(path_name, confirm_tif, 1, confirm_last, confirm_first, publish=False, store=False)
+            confirm_tif, confirm_page, confirm_last, confirm_first = self._acquire_raster_calibration_tif(path_name)
+            confirm_fit = self._analyze_raster_calibration(path_name, confirm_tif, confirm_page, confirm_last, confirm_first, publish=False, store=False)
             results.append({"zoom": zoom, "fit": fit, "confirmation": confirm_fit, "tif_path": tif_path, "confirmation_tif": confirm_tif})
         self.raster_calibration_ready.emit(path_name, {"stage": "range_fit", "results": results})
 
@@ -1569,21 +1693,26 @@ class ScanImageControlWidget(QWidget):
         dialog.resize(700, 500)
         layout = QVBoxLayout(dialog)
         instructions = QLabel(
-            "Use a uniform fluorescent target with ScanImage logging enabled. "
-            "Prepare and arm the center strip, acquire a short logged Grab, then select the original single-channel TIFF."
+            "Use a uniform fluorescent target. Automatic calibration starts a logged Grab, "
+            "verifies electrical clock phase, then plays and analyzes the strip. "
+            "For manual operation: start the logged Grab first, then prepare the strip; "
+            "analyze only its playback frames."
         )
         instructions.setWordWrap(True)
         layout.addWidget(instructions)
         controls = QHBoxLayout()
         run_range = QPushButton("Run calibration for zoom range…")
+        run_once = QPushButton("Run calibration at current zoom")
         prepare = QPushButton("Prepare + arm center strip")
         grab = QPushButton("Set logging + start Grab…")
         select = QPushButton("Analyze TIFF…")
         controls.addWidget(run_range)
-        controls.addWidget(prepare)
-        controls.addWidget(grab)
-        controls.addWidget(select)
+        controls.addWidget(run_once)
         layout.addLayout(controls)
+        manual_controls = QHBoxLayout()
+        for button in (grab, prepare, select):
+            manual_controls.addWidget(button)
+        layout.addLayout(manual_controls)
         output = QPlainTextEdit()
         output.setReadOnly(True)
         layout.addWidget(output, 1)
@@ -1600,6 +1729,8 @@ class ScanImageControlWidget(QWidget):
             if ok2:
                 self._spawn_action(path_name, f"calibrate Raster zooms {first}-{last}", lambda name: self._run_raster_calibration_zoom_range(name, first, last))
         run_range.clicked.connect(start_range)
+        run_once.clicked.connect(lambda: self._spawn_action(
+            path_name, 'run phase-corrected calibration at current zoom', self._run_raster_calibration_once))
 
         def start_grab():
             calibration_root = Path(r"V:\temp\raster_scan_calib")
@@ -1622,10 +1753,14 @@ class ScanImageControlWidget(QWidget):
             if not ok2:
                 return
             capture_info.update(directory=str(run_dir), stem=stem.strip())
+            def start_manual(name):
+                self._wait_raster_calibration_idle(name)
+                self._reset_raster_calibration_counter(name)
+                self._start_raster_calibration_grab(name, str(run_dir), stem.strip(), channels)
             self._spawn_action(
                 path_name,
                 "configure logging and start Raster calibration Grab",
-                lambda name: self._start_raster_calibration_grab(name, str(run_dir), stem.strip(), channels),
+                start_manual,
             )
 
         grab.clicked.connect(start_grab)

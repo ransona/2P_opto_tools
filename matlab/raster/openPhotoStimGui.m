@@ -54,13 +54,10 @@ ui.arm = uicontrol(hFig,'Style','pushbutton','String','ARM', ...
     'Tag','PhotoStimGuiArm','Position',[420 672 90 30],'Callback',@armCallback);
 ui.stop = uicontrol(hFig,'Style','pushbutton','String','STOP', ...
     'Tag','PhotoStimGuiStop','Position',[520 672 90 30],'Callback',@stopCallback);
-ui.trigger = uicontrol(hFig,'Style','pushbutton','String','Trigger', ...
-    'Tag','PhotoStimGuiTrigger','Position',[460 634 110 30], ...
-    'Enable','off','Callback',@triggerCallback);
 ui.triggerMode = uicontrol(hFig,'Style','popupmenu', ...
-    'String',{'Next volume on ARM','Wait for Trigger button'},'Value',2, ...
+    'String',{'Next volume on ARM'},'Value',1, ...
     'Tag','PhotoStimGuiTriggerMode','Position',[380 569 190 25], ...
-    'TooltipString','Select before PREP. Trigger sends a hardware TTL; playback starts on the next volume.');
+    'TooltipString','Use the Opto Schema GUI to configure a physical external TTL input.');
 uicontrol(hFig,'Style','pushbutton','String','CALIBRATE', ...
     'Position',[410 601 130 29],'Callback',@calibrateCallback);
 ui.statusText = uicontrol(hFig,'Style','text','String','Not prepared', ...
@@ -175,7 +172,7 @@ end
             options.everyNthVolume=everyNthVolume;
             options.pattern=pattern;
             options.checkerSizePixels=100;
-            options.simulateExternalTTL=get(ui.triggerMode,'Value')==2;
+            options.simulateExternalTTL=false;
             options.externalArmSource='';
             s=photoStimPrep(durationS,options);
             updatePreview(s);
@@ -296,19 +293,6 @@ end
         end
     end
 
-    function triggerCallback(~,~)
-        ui=guidata(hFig);
-        try
-            photoStimVolumeController.simulateTrigger();
-            addLog(sprintf('%s  Trigger: hardware TTL sent; waiting for next volume', ...
-                datestr(now,'HH:MM:SS.FFF')));
-            updateStatusFields(photoStimVolumeController.status());
-        catch ME
-            addLog(['TRIGGER ERROR: ' ME.message]);
-            set(ui.statusText,'String',['Trigger error: ' ME.message]);
-        end
-    end
-
     function stopCallback(~,~)
         ui=guidata(hFig);
         try
@@ -393,8 +377,6 @@ end
     end
 
     function updateStatusFields(s)
-        set(ui.trigger,'Enable',onOff(isfield(s,'simulateExternalTTL') && ...
-            s.simulateExternalTTL && s.armed && ~s.simulatedTTLSent));
         ui=guidata(hFig);
         if isfield(s,'outputMode')
             set(ui.outputMode,'Value',1+strcmp(s.outputMode,'stimulation'));

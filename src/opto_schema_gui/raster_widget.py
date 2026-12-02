@@ -251,7 +251,7 @@ class RasterWidget(QWidget):
         self.external_enabled = QCheckBox("Enable external triggering")
         self.trigger_mode = QComboBox()
         self.trigger_mode.addItems(
-            ["Next volume on ARM", "Wait for Trigger button", "External TTL"]
+            ["Next volume on ARM", "External TTL"]
         )
         for label, widget in (
             ("Pattern name", self.name),
@@ -271,13 +271,12 @@ class RasterWidget(QWidget):
         self.geometry = QLabel()
         self.geometry.setWordWrap(True)
         panel.addWidget(self.geometry)
-        panel.addWidget(QLabel("Manual pattern test: PREP → ARM → TRIGGER"))
+        panel.addWidget(QLabel("PREP → ARM → next volume (after physical TTL if enabled)"))
         manual = QHBoxLayout()
         self.manual_buttons = {}
         for title, action in (
             ("PREP", "prep"),
             ("ARM", "arm"),
-            ("TRIGGER", "trigger"),
             ("PAT", "pat"),
             ("STOP", "stop"),
         ):
@@ -296,6 +295,7 @@ class RasterWidget(QWidget):
             panel,
             [
                 ("Reset counter (idle)", lambda: self.action("reset")),
+                ("Force reset counter", lambda: self.action("reset_force")),
                 ("Stimulate", lambda: self.action("stimulate")),
             ],
         )
@@ -433,7 +433,7 @@ class RasterWidget(QWidget):
     def edited_design(self):
         if (
             self.external_enabled.isChecked()
-            and self.trigger_mode.currentIndex() == 2
+            and self.trigger_mode.currentIndex() == 1
             and not self.external.text().strip()
         ):
             raise ValueError("Enter the external TTL arm terminal")
@@ -446,9 +446,9 @@ class RasterWidget(QWidget):
             aom_delay_us=self.aom.value(),
             guard_ms=self.guard.value(),
             external_arm_source=self.external.text().strip()
-            if self.trigger_mode.currentIndex() == 2
+            if self.trigger_mode.currentIndex() == 1
             else "",
-            simulate_external_ttl=self.trigger_mode.currentIndex() == 1,
+            simulate_external_ttl=False,
             external_trigger_enabled=self.external_enabled.isChecked(),
             rectangles=self._hand_rectangles() if self.pattern_key() == "hand_drawn" else deepcopy(self.design.rectangles),
             scan=deepcopy(self.schema.scan_config),
@@ -611,9 +611,7 @@ class RasterWidget(QWidget):
         self.external.setText(self.design.external_arm_source)
         enabled = self.design.external_trigger_enabled
         self.trigger_mode.setCurrentIndex(
-            1
-            if self.design.simulate_external_ttl
-            else (2 if self.design.external_arm_source else 0)
+            1 if self.design.external_arm_source else 0
         )
         self.external_enabled.setChecked(
             enabled if enabled is not None else self.trigger_mode.currentIndex() != 0
@@ -921,12 +919,9 @@ class RasterWidget(QWidget):
             def execute(name):
                 try:
                     if action == "pat":
-                        # Keep the three individual controls as the source of
-                        # truth, but provide one deterministic manual test
-                        # operation for PREP -> ARM -> TRIGGER.
+                        # PAT prepares and arms; hardware decides the start.
                         self.control.run_raster(name, "prep", design, duration)
                         self.control.run_raster(name, "arm")
-                        self.control.run_raster(name, "trigger")
                     else:
                         self.control.run_raster(name, action, design, duration)
                 except Exception as exc:
@@ -935,7 +930,10 @@ class RasterWidget(QWidget):
                     )
                     raise
 
-            self.status.setPlainText(action + "…")
+            if action == "reset_force":
+                self.status.setPlainText("Stopping stimulation and resetting counter during Grab; plane phase will be unknown…")
+            else:
+                self.status.setPlainText(action + "…")
             self.control._spawn_action(path, "raster " + action, execute)
         except Exception as exc:
             self._busy = False
@@ -944,11 +942,11 @@ class RasterWidget(QWidget):
     def result(self, path, action, result):
         if path != self.path.currentText():
             return
-        if self._pat_running and action in {"prep", "arm"}:
-            # PAT is a single user action; retain busy state until TRIGGER
+        if self._pat_running and action == "prep":
+            # PAT is a single user action; retain busy state until ARM
             # completes rather than exposing the intermediate results.
             return
-        if self._pat_running and action == "trigger":
+        if self._pat_running and action == "arm":
             self._pat_running = False
             result = dict(result) if isinstance(result, dict) else {"result": result}
             result["action"] = "pat"

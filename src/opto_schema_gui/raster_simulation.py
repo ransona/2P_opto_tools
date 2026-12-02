@@ -56,6 +56,8 @@ class RasterSimulation:
 
     def execute(self, action, design=None, duration=1.0, acquiring=False):
         s = self.state
+        if action == "trigger":
+            raise ValueError("TTL simulation was removed; use a physical input or direct volume triggering")
         if action == "capture":
             return deepcopy(self.scan_config)
         if action in ("prep", "stimulate"):
@@ -73,7 +75,7 @@ class RasterSimulation:
                 raise ValueError("Duration must be positive and finite")
             self.design = deepcopy(design)
             effective = design.options()
-            self.design.simulate_external_ttl = effective["simulateExternalTTL"]
+            self.design.simulate_external_ttl = False
             self.design.external_arm_source = effective["externalArmSource"]
             s.update(
                 prepared=True,
@@ -95,24 +97,20 @@ class RasterSimulation:
                 )
             validate_scan_binding(self.design.scan, self.scan_config)
             s["armed"] = True
-        elif action == "trigger":
-            if (
-                not s["armed"]
-                or not self.design.simulate_external_ttl
-                or s["simulatedTTLSent"]
-            ):
-                raise ValueError(
-                    "PREP and ARM in Trigger button mode before sending one Trigger"
-                )
-            validate_scan_binding(self.design.scan, self.scan_config)
-            s["simulatedTTLSent"] = True
         elif action in ("stop", "shutdown"):
             s.update(prepared=False, armed=False)
             if action == "shutdown":
                 s["counterRunning"] = False
-        elif action == "reset":
-            if acquiring or s["armed"]:
+        elif action in ("reset", "reset_force"):
+            if action == "reset" and (acquiring or s["armed"]):
                 raise ValueError("Reset the counter while idle, before ARM")
+            if action == "reset_force":
+                s.update(prepared=False, armed=False)
+            s["counterResetDuringGrab"] = bool(acquiring)
+            if acquiring:
+                s["forcedCounterResetCount"] = s.get("forcedCounterResetCount", 0) + 1
+            s["volumeCount"] = 0
+            s["volumeTriggerCount"] = 0
             s["counterRunning"] = True
         elif action in ("imaging", "stimulation"):
             s.update(
@@ -125,7 +123,6 @@ class RasterSimulation:
             acquiring
             and s["armed"]
             and not self.design.external_arm_source
-            and (not self.design.simulate_external_ttl or s["simulatedTTLSent"])
         ):
             s.update(
                 generatedSamples=s["expectedSamples"],
@@ -134,6 +131,6 @@ class RasterSimulation:
                 armed=False,
             )
         s["waitingForExternalSequence"] = s["armed"] and (
-            self.design.simulate_external_ttl or bool(self.design.external_arm_source)
+            bool(self.design.external_arm_source)
         )
         return dict(s, action=action)

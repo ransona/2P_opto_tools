@@ -97,7 +97,7 @@ def validate_scan_binding(basis, current):
 class RasterStimulus:
     duration_s: float = 1.0
     design: RasterDesign = field(
-        default_factory=lambda: RasterDesign(simulate_external_ttl=True)
+        default_factory=RasterDesign
     )
 
     def validate(self):

@@ -42,6 +42,14 @@ class RasterDesign:
     rectangles: list[list[int]] = field(default_factory=list)
     scan: dict = field(default_factory=dict)
 
+    def __post_init__(self):
+        # Migrate saved simulator schemas to direct-volume operation.
+        # Keep the obsolete field readable so existing files still open.
+        if self.simulate_external_ttl:
+            self.simulate_external_ttl = False
+            if not self.external_arm_source:
+                self.external_trigger_enabled = False
+
     def validate(self):
         if self.pattern not in PATTERNS:
             raise ValueError("Unknown raster pattern")
@@ -55,8 +63,8 @@ class RasterDesign:
                 raise ValueError("Timing values must be finite")
         if self.aom_delay_us < 0 or self.guard_ms < 0:
             raise ValueError("AOM delay and guard must be nonnegative")
-        if self.external_arm_source and self.simulate_external_ttl:
-            raise ValueError("Choose a physical arm terminal or the Trigger button simulator")
+        if self.external_trigger_enabled is True and not self.external_arm_source.strip():
+            raise ValueError("External triggering requires a physical TTL terminal")
         width, height = self.scan.get("pixelsPerLine", 512), self.scan.get("linesPerFrame", 512)
         planes = self.scan.get("framesPerVolume", 1)
         for rect in self.rectangles:
@@ -74,7 +82,7 @@ class RasterDesign:
         self.validate()
         enabled = self.external_trigger_enabled
         if enabled is None:
-            enabled = self.simulate_external_ttl or bool(self.external_arm_source)
+            enabled = bool(self.external_arm_source)
         # MATLAB's raster generator consumes custom rectangles for both the
         # rectangle and hand-drawn editors; the schema retains the user-facing
         # hand_drawn type for round-tripping in the GUI.
@@ -84,7 +92,7 @@ class RasterDesign:
                     frameStartOffsetS=self.offset_us * 1e-6,
                     aomOpticalDelayS=self.aom_delay_us * 1e-6, offGuardS=self.guard_ms * 1e-3,
                     externalArmSource=self.external_arm_source if enabled else "",
-                    simulateExternalTTL=enabled and self.simulate_external_ttl,
+                    simulateExternalTTL=False,
                     rectangles=self.rectangles, scanBasis=self.scan)
 
 
@@ -124,7 +132,7 @@ class RasterLibrary:
 
 
 def raster_command(action: str, design: RasterDesign | None = None, duration: float = 1.0) -> str:
-    if action not in {"capture", "prep", "stimulate", "arm", "stop", "status", "reset", "trigger", "shutdown", "imaging", "stimulation"}:
+    if action not in {"capture", "prep", "stimulate", "arm", "stop", "status", "reset", "reset_force", "shutdown", "imaging", "stimulation"}:
         raise ValueError("Unknown raster action")
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("Duration must be positive and finite")

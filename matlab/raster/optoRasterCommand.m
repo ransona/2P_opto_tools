@@ -75,6 +75,8 @@ switch action
         c.arm();
     case 'reset'
         c.resetVolumeCounter();
+    case 'reset_force'
+        c.resetVolumeCounter(true);
     case 'stop'
         c.stop();
     case 'shutdown'
@@ -82,10 +84,7 @@ switch action
     case {'imaging','stimulation'}
         c.setOutputMode(action);
     case 'trigger'
-        assert(evalin('base','exist(''optoRasterPreparedScanBasis'',''var'')')==1, ...
-            'PREP a raster schema before Trigger.');
-        validateRasterScanBinding(evalin('base','optoRasterPreparedScanBasis'),capturePhotoStimVolumeTiming(hSI));
-        c.simulateTrigger();
+        error('TTL simulation was removed. Use a physical TTL input or direct volume triggering.');
     case 'status'
         % No state changes.
     otherwise

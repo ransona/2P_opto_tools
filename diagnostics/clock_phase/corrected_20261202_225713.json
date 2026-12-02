@@ -1,0 +1,43 @@
+{
+  "runs": [
+    {
+      "grab": 1,
+      "correction": {
+        "rawPhaseS": 6.3e-07,
+        "targetS": 7.5e-07,
+        "correctedPhaseS": 7.5e-07,
+        "errorS": 0,
+        "delayS": 7e-08,
+        "edge": "DAQmx_Val_Rising",
+        "trials": [
+          {
+            "delayS": 2e-07,
+            "phaseS": 8.8e-07,
+            "jitterS": 1.3262378831752123e-08,
+            "edge": "DAQmx_Val_Rising"
+          },
+          {
+            "delayS": 7e-08,
+            "phaseS": 7.5e-07,
+            "jitterS": 1.3112576858449772e-08,
+            "edge": "DAQmx_Val_Rising"
+          }
+        ],
+        "ticksPerPeriodMean": 126,
+        "ticksPerPeriodMin": 126,
+        "ticksPerPeriodMax": 126,
+        "source": "/PXI1Slot4/PXI_Trig7"
+      },
+      "post_playback_phase": {
+        "median": 7.5e-07,
+        "std": 1.3059151296046293e-08,
+        "count": 2500
+      },
+      "generated": 798168,
+      "expected": 798168,
+      "invalidated_after_grab": true
+    }
+  ],
+  "target_ns": 750,
+  "output": "all-low waveform; no optical stimulation"
+}

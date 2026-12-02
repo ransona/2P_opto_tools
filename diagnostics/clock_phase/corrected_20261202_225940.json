@@ -1,0 +1,192 @@
+{
+  "runs": [
+    {
+      "grab": 1,
+      "correction": {
+        "rawPhaseS": 5.6e-07,
+        "targetS": 7.5e-07,
+        "correctedPhaseS": 7.5e-07,
+        "errorS": 0,
+        "delayS": 1.4e-07,
+        "edge": "DAQmx_Val_Rising",
+        "trials": [
+          {
+            "delayS": 2e-07,
+            "phaseS": 8.1e-07,
+            "jitterS": 1.4321243773125323e-08,
+            "edge": "DAQmx_Val_Rising"
+          },
+          {
+            "delayS": 1.4e-07,
+            "phaseS": 7.5e-07,
+            "jitterS": 1.3487629237823354e-08,
+            "edge": "DAQmx_Val_Rising"
+          }
+        ],
+        "ticksPerPeriodMean": 126,
+        "ticksPerPeriodMin": 126,
+        "ticksPerPeriodMax": 126,
+        "source": "/PXI1Slot4/PXI_Trig7"
+      },
+      "post_playback_phase": {
+        "median": 7.5e-07,
+        "std": 1.3479944642431655e-08,
+        "count": 2500
+      },
+      "generated": 798168,
+      "expected": 798168,
+      "invalidated_after_grab": true
+    },
+    {
+      "grab": 2,
+      "correction": {
+        "rawPhaseS": 5.7e-07,
+        "targetS": 7.5e-07,
+        "correctedPhaseS": 7.5e-07,
+        "errorS": 0,
+        "delayS": 1.3e-07,
+        "edge": "DAQmx_Val_Rising",
+        "trials": [
+          {
+            "delayS": 2e-07,
+            "phaseS": 8.2e-07,
+            "jitterS": 1.3664519883313138e-08,
+            "edge": "DAQmx_Val_Rising"
+          },
+          {
+            "delayS": 1.3e-07,
+            "phaseS": 7.5e-07,
+            "jitterS": 1.3495573948761216e-08,
+            "edge": "DAQmx_Val_Rising"
+          }
+        ],
+        "ticksPerPeriodMean": 126,
+        "ticksPerPeriodMin": 126,
+        "ticksPerPeriodMax": 126,
+        "source": "/PXI1Slot4/PXI_Trig7"
+      },
+      "post_playback_phase": {
+        "median": 7.5e-07,
+        "std": 1.4983224446223923e-08,
+        "count": 2500
+      },
+      "generated": 798168,
+      "expected": 798168,
+      "invalidated_after_grab": true
+    },
+    {
+      "grab": 3,
+      "correction": {
+        "rawPhaseS": 5.800000000000001e-07,
+        "targetS": 7.5e-07,
+        "correctedPhaseS": 7.5e-07,
+        "errorS": 0,
+        "delayS": 1.2000000000000002e-07,
+        "edge": "DAQmx_Val_Rising",
+        "trials": [
+          {
+            "delayS": 2e-07,
+            "phaseS": 8.3e-07,
+            "jitterS": 1.4039901977542886e-08,
+            "edge": "DAQmx_Val_Rising"
+          },
+          {
+            "delayS": 1.2000000000000002e-07,
+            "phaseS": 7.5e-07,
+            "jitterS": 1.3792156953768143e-08,
+            "edge": "DAQmx_Val_Rising"
+          }
+        ],
+        "ticksPerPeriodMean": 126,
+        "ticksPerPeriodMin": 126,
+        "ticksPerPeriodMax": 126,
+        "source": "/PXI1Slot4/PXI_Trig7"
+      },
+      "post_playback_phase": {
+        "median": 7.5e-07,
+        "std": 1.3680426807342478e-08,
+        "count": 2500
+      },
+      "generated": 798168,
+      "expected": 798168,
+      "invalidated_after_grab": true
+    },
+    {
+      "grab": 4,
+      "correction": {
+        "rawPhaseS": 6.5e-07,
+        "targetS": 7.5e-07,
+        "correctedPhaseS": 7.5e-07,
+        "errorS": 0,
+        "delayS": 4e-08,
+        "edge": "DAQmx_Val_Rising",
+        "trials": [
+          {
+            "delayS": 2e-07,
+            "phaseS": 9.1e-07,
+            "jitterS": 1.516989077859451e-08,
+            "edge": "DAQmx_Val_Rising"
+          },
+          {
+            "delayS": 4e-08,
+            "phaseS": 7.5e-07,
+            "jitterS": 1.3255102228728193e-08,
+            "edge": "DAQmx_Val_Rising"
+          }
+        ],
+        "ticksPerPeriodMean": 126,
+        "ticksPerPeriodMin": 126,
+        "ticksPerPeriodMax": 126,
+        "source": "/PXI1Slot4/PXI_Trig7"
+      },
+      "post_playback_phase": {
+        "median": 7.4e-07,
+        "std": 1.3603588609231614e-08,
+        "count": 2500
+      },
+      "generated": 798168,
+      "expected": 798168,
+      "invalidated_after_grab": true
+    },
+    {
+      "grab": 5,
+      "correction": {
+        "rawPhaseS": 8.8e-07,
+        "targetS": 7.5e-07,
+        "correctedPhaseS": 7.5e-07,
+        "errorS": 0,
+        "delayS": 8.2e-07,
+        "edge": "DAQmx_Val_Rising",
+        "trials": [
+          {
+            "delayS": 2e-07,
+            "phaseS": 1.3e-07,
+            "jitterS": 1.4039197399618335e-08,
+            "edge": "DAQmx_Val_Rising"
+          },
+          {
+            "delayS": 8.2e-07,
+            "phaseS": 7.5e-07,
+            "jitterS": 1.3749921022727868e-08,
+            "edge": "DAQmx_Val_Rising"
+          }
+        ],
+        "ticksPerPeriodMean": 126,
+        "ticksPerPeriodMin": 126,
+        "ticksPerPeriodMax": 126,
+        "source": "/PXI1Slot4/PXI_Trig7"
+      },
+      "post_playback_phase": {
+        "median": 7.5e-07,
+        "std": 1.3763833813603622e-08,
+        "count": 2500
+      },
+      "generated": 798168,
+      "expected": 798168,
+      "invalidated_after_grab": true
+    }
+  ],
+  "target_ns": 750,
+  "output": "all-low waveform; no optical stimulation",
+  "complete": true
+}

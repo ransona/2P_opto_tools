@@ -206,6 +206,32 @@ def test_main_window_contains_raster_tab(gui, monkeypatch):
     window.close()
 
 
+def test_force_reset_button_during_grab(gui):
+    from PyQt6.QtWidgets import QPushButton
+    from opto_schema_gui.raster import raster_command
+
+    app, control, widget, path, calls = gui
+    control.run_raster("Raster", "capture")
+    runtime = control._runtimes["Raster"]
+    runtime.status = "acquiring"
+    runtime.raster_simulation.state.update(prepared=True, armed=True, volumeCount=12)
+    button = next(b for b in widget.findChildren(QPushButton)
+                  if b.text() == "Force reset counter")
+    button.click()
+    deadline = time.monotonic() + 5
+    while widget._busy and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(.005)
+    assert not widget._busy
+    assert calls[-1][0][1] == "reset_force"
+    result = json.loads(widget.status.toPlainText())
+    assert result["counterResetDuringGrab"]
+    assert result["forcedCounterResetCount"] == 1
+    assert not result["armed"] and not result["prepared"]
+    assert runtime.status == "acquiring"
+    assert "optoRasterCommand('reset_force'" in raster_command("reset_force")
+
+
 def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
     from opto_schema_gui.raster_schema import load_raster_schema
 
@@ -215,7 +241,8 @@ def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
     )
     widget.open_schema(sample)
     assert widget.schema.selected_pattern == "checkerboard_100"
-    assert widget.trigger_mode.currentText() == "Wait for Trigger button"
+    assert widget.trigger_mode.currentText() == "Next volume on ARM"
+    assert "trigger" not in widget.manual_buttons
     control.run_raster("Raster", "capture")
     widget.duration.setValue(0.5)
     saved = tmp_path / "test.raster.yaml"
@@ -241,8 +268,6 @@ def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
     assert prep["prepared"] and not prep["armed"]
     arm = click("arm")
     assert arm["armed"] and arm["generatedSamples"] == 0
-    trigger = click("trigger")
-    assert trigger["simulatedTTLSent"] and trigger["generatedSamples"] == 0
     # Simulated volume edges complete the record after the trigger has arrived.
     control._runtimes["Raster"].status = "acquiring"
     finished = control.run_raster("Raster", "status")
@@ -252,7 +277,7 @@ def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
     )
     assert not click("stop")["armed"]
     pat = click("pat")
-    assert pat["simulatedTTLSent"]
+    assert pat["completed"]
     assert not click("stop")["armed"]
     widget.resize(1200, 1000)
     widget.show()
@@ -303,7 +328,9 @@ def test_named_schema_pattern_duration_and_trigger_override_udp(gui):
 def test_external_trigger_checkbox_disables_saved_gate(gui):
     app, control, widget, path, calls = gui
     widget.new_schema()
-    assert widget.external_enabled.isChecked()
+    widget.external.setText('/PXI1Slot4/PFI0')
+    widget.external_enabled.setChecked(True)
+    assert widget.edited_design().options()["externalArmSource"] == '/PXI1Slot4/PFI0'
     widget.external_enabled.setChecked(False)
     options = widget.edited_design().options()
     assert options["externalArmSource"] == "" and not options["simulateExternalTTL"]

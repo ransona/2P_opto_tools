@@ -36,3 +36,97 @@ def test_known_bar_delay(tmp_path, reverse, drift_pixels, intensity):
     assert fit["activeSlots"] == [1, 2, 3, 4, 5]
     assert fit["fitPlane"] == 0
     assert fit["fitFrames"] == list(range(1, 21))
+
+
+def test_playback_interval_uses_hardware_count_not_software_volume_total():
+    snapshot = dict(before=7, after=7, samples=166320+1000, expected=332640,
+                    volumeTicks=166320, frameTicks=33264, planes=5,
+                    guardTicks=10000, armed=True, completed=False)
+    # Started on counter edge 6, acquired frame 31; guard excludes final frame.
+    assert ScanImageControlWidget._raster_calibration_interval(snapshot) == (31, 39)
+    for update in (dict(before=6), dict(samples=166320), dict(completed=True),
+                   dict(armed=False), dict(samples=None)):
+        assert ScanImageControlWidget._raster_calibration_interval(dict(snapshot, **update)) is None
+
+
+def test_calibration_grab_precedes_prep_and_filters_tiff_interval(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    import json
+    import opto_schema_gui.scanimage_control as module
+
+    directory = tmp_path / 'capture'
+    directory.mkdir()
+    with tifffile.TiffWriter(directory / 'raster_calibration.tif') as writer:
+        for frame in range(1, 31):
+            writer.write(np.zeros((8, 8), dtype=np.int16),
+                         description=f'frameNumberAcquisition = {frame}', metadata=None)
+    order = []
+    snapshots = iter([
+        dict(before=3, after=3, samples=1000, expected=332640, volumeTicks=166320,
+             frameTicks=33264, guardTicks=10000, planes=5, armed=True, completed=False),
+        dict(before=5, after=5, samples=332640, expected=332640, volumeTicks=166320,
+             frameTicks=33264, guardTicks=10000, planes=5, armed=False, completed=True)])
+    states = iter(['grab', 'grab', 'idle'])
+    def evaluate(code, **kwargs):
+        if 'RASTER_CAL_STATE' in code:
+            return ['RASTER_CAL_STATE '+next(states)]
+        if 'RASTER_CAL_PLAYBACK' in code:
+            return ['RASTER_CAL_PLAYBACK '+json.dumps(next(snapshots))]
+        if '.abort()' in code:
+            order.append('abort')
+        return []
+    runtime = SimpleNamespace(session=SimpleNamespace(eval=evaluate), lock=nullcontext(),
+                              path_config=SimpleNamespace(hsi_variable='hSI', command_timeout_s=60))
+    worker = SimpleNamespace(_ensure_session=lambda _: runtime, _raster_calibration_timing={'Raster': {}},
+        _reset_raster_calibration_counter=lambda _: order.append('reset'),
+        _start_raster_calibration_grab=lambda *args: order.append('grab'),
+        _prepare_raster_calibration=lambda _: order.append('prep'),
+        _raster_calibration_interval=ScanImageControlWidget._raster_calibration_interval)
+    # Keep every generated artifact inside the test directory.
+    class Root:
+        def mkdir(self, **kwargs): pass
+        def __truediv__(self, _): return directory
+    monkeypatch.setattr(module, 'Path', lambda _: Root())
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    result = ScanImageControlWidget._acquire_raster_calibration_tif_active(worker, 'Raster')
+    assert order == ['reset', 'grab', 'prep', 'abort']
+    assert result == (str(directory / 'raster_calibration.tif'), 17, 24, 16)
+
+
+def test_calibration_failure_restores_acquisition_settings():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    commands = []
+    runtime = SimpleNamespace(session=SimpleNamespace(eval=lambda code, **kwargs: commands.append(code)),
+                              lock=nullcontext(), path_config=SimpleNamespace(
+                                  hsi_variable='hSI', command_timeout_s=60))
+    def fail(_):
+        raise RuntimeError('phase calibration failed')
+    worker = SimpleNamespace(_ensure_session=lambda _: runtime,
+        _wait_raster_calibration_idle=lambda _: None,
+        _acquire_raster_calibration_tif_active=fail)
+    with pytest.raises(RuntimeError, match='phase calibration failed'):
+        ScanImageControlWidget._acquire_raster_calibration_tif(worker, 'Raster')
+    assert 'optoRasterCalRestoreState=struct' in commands[0]
+    for property_name in ('loggingEnable', 'channelSave', 'logFilePath', 'logFileStem', 'numVolumes'):
+        assert property_name in commands[-1]
+    assert 'photoStimVolumeController.stop()' in commands[-1]
+
+
+def test_calibration_starts_unarmed_through_event_grab():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    calls = []
+    runtime = SimpleNamespace(session=SimpleNamespace(
+        eval=lambda code, **kwargs: calls.append(('configure', code)) or [],
+        queue_grab=lambda **kwargs: calls.append(('event_grab', kwargs)) or []),
+        lock=nullcontext(), path_config=SimpleNamespace(hsi_variable='hSI', command_timeout_s=60))
+    worker = SimpleNamespace(_ensure_session=lambda _: runtime,
+        raster_calibration_ready=SimpleNamespace(emit=lambda *args: None))
+    ScanImageControlWidget._start_raster_calibration_grab(worker, 'Raster', 'test', 'calibration', '1')
+    assert [x[0] for x in calls] == ['configure', 'event_grab']
+    assert calls[-1][1] == {}
+    assert 'requestedVolumes' not in calls[0][1]

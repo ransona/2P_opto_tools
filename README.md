@@ -1,7 +1,91 @@
 # 2P_opto_tools
 Code related to optogenetics and holography experiments.
 
+Current raster architecture and key working checkpoint:
+[Raster agent handover](docs/RASTER_AGENT_HANDOVER.md). This covers both clock
+phase stabilization and playback-start margin/whole-tick compensation.
+
 ## Raster stimulation (ScanImage 5.7 / MATLAB R2019b)
+
+Raster triggering now offers only **Next volume on ARM** (default) or
+**External TTL** with a physical PFI input terminal. PREP loads the record;
+ARM waits for the next aligned volume edge. In External TTL mode the physical
+rising edge enables the arm counter first, and playback begins at the following
+volume edge. PAT performs PREP then ARM with the selected mode. There is no
+software Trigger button or counter-3 TTL simulator; ctr3 is no longer reserved
+by raster stimulation. Saved simulator designs migrate to direct-volume mode.
+Legacy simulator fields remain readable for file/status compatibility but
+cannot create a digital output. The software-only MATLAB test backend remains
+available; it does not generate hardware TTLs.
+
+Reload the MATLAB controller while idle and restart the Opto Schema GUI after
+updating this version. No physical input terminal is selected automatically.
+
+### Electrical sample-clock phase correction
+
+The automatic center-strip calibration and zoom-range confirmation workflow
+now resets the counter while idle, enables phase correction, starts the logged
+Grab through UDPWithEvents, waits for fresh volume edges, and only then
+PREPs/ARMs the strip. Each confirmation Grab independently verifies the same
+electrical clock target before playback. The analysis uses the recorded
+waveform timing and hardware-derived playback frame interval, excluding startup
+frames and the partial record tail. It stops on completion and restores the
+previous logging/channel/path/stem/volume settings, including on failure.
+Motor return motion is allowed to settle between acquisitions.
+
+Clock phase correction also calibrates playback-start margin. A fixed clock
+phase alone left the direct volume edge only 10–40 ns ahead of a sample edge
+at the tested zoom, allowing a one-sample start ambiguity. Corrected playback
+now always uses the Slot4 ctr2 start-pulse task, even in direct-volume mode.
+Calibration measures its pulse-to-clock interval with ctr3 and chooses a delay
+near half a sample period. Real external TTL mode uses the same pulse task
+with the additional hardware arm condition. Direct-volume mode does not wait
+for an external TTL. The measured start margin must stay more than 200 ns
+from both neighboring sample edges before PREP is accepted.
+
+Calibration also measures volume-to-start-pulse latency and computes how many
+whole sample edges the gate passes. The buffer is advanced by exactly that
+many ticks, with low padding, preserving its volume-referenced pattern timing.
+The calibration workflow uses the same compensated path. Illumination before
+the physical first output sample cannot be recovered; those initial ticks are
+effectively clipped for patterns that begin high immediately.
+
+Enable the optional per-Grab correction in MATLAB with
+`rasterPhaseCorrectedClock('enable')`. Start Grab, wait for real volume counts,
+then use the normal Raster PREP/ARM or PAT controls. The first PREP of each Grab
+measures and corrects clock phase automatically before preparing playback.
+It requires PREP during Grab; pre-Grab PREP is rejected while this option is
+enabled. Subsequent PREPs reuse that Grab's verified phase. Acquisition-state
+changes invalidate the calibration. Stop stimulation before calling
+`rasterPhaseCorrectedClock('disable')` to restore the original PXI_Trig6 clock.
+The enabled setting is session-local and controller shutdown disables it.
+
+The optional clock uses **PXI1Slot3/ctr2**, with the original resonant tick as
+its retrigger input and **PXI_Trig7** as its output. **PXI1Slot4/ctr3** measures
+phase against PXI_Trig0 and checks edge counts. These resources must remain
+available; the standard volume divider and external TTL arm counters remain
+on Slot4. No physical loopback or illumination is required.
+
+`calibrateRasterClockPhase()` targets a 750 ns interval from the rising resonant
+period reference to the next corrected sample edge. It measures the actual
+result and adjusts counter delay in 10 ns increments. It can select rising or
+falling source edges to avoid requesting an almost-full-period delay. Before
+acceptance it verifies 126 output ticks per resonant period at the tested scan
+setting (more generally, the live ticks-per-period value), and requires phase
+error within 20 ns. Calibration must finish while Grab remains active.
+
+The 750 ns target defines repeatable electrical alignment, not an independently
+measured optical center. Retain a fixed spatial calibration after choosing the
+electrical target. Short-term electrical jitter remains; correction removes
+the measured between-Grab offset. Failed calibration blocks PREP instead of
+silently using an unverified clock. A calibrated source persists across
+stimulation STOP but must not be changed while playback is armed.
+
+`scripts/verify_corrected_grab_phase.py` repeats Grabs, prepares all-low DO
+records using the corrected clock, verifies completion and independent ctr3
+phase after playback, and restores settings. Results are saved under
+`diagnostics/clock_phase/`. This electrical test does not acquire an optical
+bar image or prove absolute specimen-space alignment.
 
 The separate **Raster Schema** tab supports mouse-specific or common schemas,
 multiple patterns with individual durations, left/right pattern navigation,

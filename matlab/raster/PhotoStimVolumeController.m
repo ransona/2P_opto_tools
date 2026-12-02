@@ -8,7 +8,6 @@ classdef PhotoStimVolumeController < handle
         hMonitorTask = []
         hStaticTask = []
         hArmGateTask = []
-        hSimulatedTTLTask = []
         simulateExternalTTL = false
         simulatedTTLSent = false
         externalArmSource = ''
@@ -49,6 +48,8 @@ classdef PhotoStimVolumeController < handle
         lastGeneratedSamples = NaN
         lastDividerSyncTime = 0
         dividerPlanes = NaN
+        counterResetDuringGrab = false
+        forcedCounterResetCount = 0
         dividerRunning = false
         volumeCountRunning = false
         counterStartLeadS = 0.005
@@ -113,12 +114,26 @@ classdef PhotoStimVolumeController < handle
             if isfield(options,'checkerSizePixels'), obj.checkerSizePixels = options.checkerSizePixels; end
             if isfield(options,'customMask'), obj.customMask = logical(options.customMask); end
             if isfield(options,'externalArmSource'), obj.externalArmSource = char(options.externalArmSource); end
-            if isfield(options,'simulateExternalTTL'), obj.simulateExternalTTL = logical(options.simulateExternalTTL); end
-            if obj.simulateExternalTTL
-                obj.externalArmSource=['/' obj.counterDevice '/Ctr3InternalOutput'];
-            end
+            assert(~isfield(options,'simulateExternalTTL') || ~options.simulateExternalTTL, ...
+                'TTL simulation was removed; choose a physical TTL input or direct volume triggering.');
+            obj.simulateExternalTTL=false;
+            assert(isempty(obj.externalArmSource) || ...
+                ~isempty(regexpi(obj.externalArmSource,'^(/[^/]+/)?PFI([0-9]|1[0-5])$','once')), ...
+                'External arm source must be a physical PFI input terminal.');
             obj.simulatedTTLSent=false;
             previewTiming = capturePhotoStimVolumeTiming(obj.hSI,obj.sampleRateHz);
+            phaseClock=rasterPhaseCorrectedClock('status');
+            if phaseClock.enabled
+                assert(strcmpi(obj.hSI.acqState,'grab'), ...
+                    'Clock phase correction requires PREP during Grab, after scanner startup.');
+                if ~phaseClock.ready || ~isfield(phaseClock.verification,'startClockAdvanceTicks')
+                    calibrateRasterClockPhase();
+                    phaseClock=rasterPhaseCorrectedClock('status');
+                end
+                assert(phaseClock.ready,'Corrected sample clock has not been verified.');
+                assert(strcmp(obj.sampleClockMode,'resonanttimebase'), ...
+                    'Clock phase correction requires resonant timing.');
+            end
             obj.requestedVolumes = max(1,ceil(obj.stimDurationS / previewTiming.volumeDurationS));
             buildOptions = struct('sampleRateHz',obj.sampleRateHz, ...
                 'offGuardS',obj.offGuardS,'lineBlockSize',obj.lineBlockSize, ...
@@ -144,6 +159,19 @@ classdef PhotoStimVolumeController < handle
             if strcmp(obj.sampleClockMode,'resonanttimebase')
                 obj.sampleClockSource = obj.timing.sampleClockSource;
                 obj.sampleRateHz = obj.timing.sampleRateHz;
+            end
+            if phaseClock.enabled
+                obj.sampleClockSource=phaseClock.source;
+                obj.timing.clockPhaseCorrection=phaseClock.verification;
+                obj.armGateDelayS=phaseClock.verification.startGateDelayS;
+                % Account for clock edges deliberately passed by the start
+                % gate. Keep pattern timing referenced to the volume edge.
+                advance=phaseClock.verification.startClockAdvanceTicks;
+                assert(advance<numel(obj.waveform),'Record is shorter than start compensation.');
+                obj.waveform=[obj.waveform(advance+1:end); false(advance,1)];
+                obj.timing.startClockAdvanceTicks=advance;
+                obj.timing.waveformHighSamples=nnz(obj.waveform);
+                obj.timing.waveformLowSamples=numel(obj.waveform)-nnz(obj.waveform);
             end
             obj.completionTriggerTarget = 1;
             obj.lastDividerSyncTime = now;
@@ -174,6 +202,11 @@ classdef PhotoStimVolumeController < handle
         function arm(obj)
             assert(obj.prepared, 'Photostimulation must be prepared before ARM.');
             assert(~obj.armed, 'Photostimulation is already armed.');
+            if isfield(obj.timing,'clockPhaseCorrection')
+                phaseClock=rasterPhaseCorrectedClock('status');
+                assert(phaseClock.enabled && phaseClock.ready, ...
+                    'Grab changed since PREP; prepare again to recalibrate clock phase.');
+            end
             obj.validateRunningCounter();
             assert(obj.timing.framesPerVolume == obj.hSI.hStackManager.numFramesPerVolumeWithFlyback, ...
                 'Plane count changed after PREP; prepare the waveform again.');
@@ -213,11 +246,7 @@ classdef PhotoStimVolumeController < handle
             end
         end
         function simulateTrigger(obj)
-            assert(obj.armed && obj.simulateExternalTTL && ~isempty(obj.hSimulatedTTLTask), ...
-                'PREP and ARM in simulated TTL mode before pressing Trigger.');
-            assert(~obj.simulatedTTLSent,'The simulated TTL has already been sent for this record.');
-            obj.hSimulatedTTLTask.start();
-            obj.simulatedTTLSent=true;
+            error('TTL simulation was removed; use a physical TTL input or direct volume triggering.');
         end
         function frames = getValidationFrames(obj)
             frames=obj.validationFrames;
@@ -270,6 +299,8 @@ classdef PhotoStimVolumeController < handle
                 'divideBy',fieldOr(obj.timing,'divideBy',NaN), ...
                 'detectedPlanes',fieldOr(obj.timing,'framesPerVolume',NaN), ...
                 'dividerPlanes',obj.dividerPlanes,'counterRunning',obj.dividerRunning, ...
+                'counterResetDuringGrab',obj.counterResetDuringGrab, ...
+                'forcedCounterResetCount',obj.forcedCounterResetCount, ...
                 'volumeCountRunning',obj.volumeCountRunning, ...
                 'counterStartLeadMs',1000*obj.counterStartLeadS, ...
                 'lineBlockSize',obj.lineBlockSize,'lastError',obj.lastError);
@@ -325,14 +356,22 @@ classdef PhotoStimVolumeController < handle
             obj.deleteStaticTask();
             obj.stopVolumeCounter();
             obj.forceOutputLow();
+            rasterPhaseCorrectedClock('disable');
         end
         function n = expectedWaveformPlays(obj)
             if ~isfinite(obj.requestedVolumes) || obj.requestedVolumes <= 0, n=NaN; else, n=1; end
         end
-        function resetVolumeCounter(obj)
-            assert(strcmpi(obj.hSI.acqState,'idle'), ...
-                'Reset the volume counter before starting acquisition.');
-            assert(~obj.armed,'Stop stimulation before resetting the volume counter.');
+        function resetVolumeCounter(obj,force)
+            if nargin < 2, force=false; end
+            validateattributes(force,{'logical','numeric'},{'scalar','binary'});
+            duringGrab=strcmpi(obj.hSI.acqState,'grab');
+            assert(strcmpi(obj.hSI.acqState,'idle') || (force && duringGrab), ...
+                'Reset while idle, or explicitly force a diagnostic reset during Grab.');
+            if force
+                obj.stopStimTasks();
+            else
+                assert(~obj.armed,'Stop stimulation before resetting the volume counter.');
+            end
             currentPlanes=obj.hSI.hStackManager.numFramesPerVolumeWithFlyback;
             if isempty(obj.timing) || ~isstruct(obj.timing) || ...
                     ~isfield(obj.timing,'framesPerVolume')
@@ -346,6 +385,9 @@ classdef PhotoStimVolumeController < handle
             obj.configureDividerTask();
             obj.configureVolumeCountTask();
             obj.startVolumeCounter();
+            obj.armCountBaseline=0;
+            obj.counterResetDuringGrab=duringGrab;
+            if duringGrab, obj.forcedCounterResetCount=obj.forcedCounterResetCount+1; end
             obj.lastError='';
         end
         function startVolumeCounter(obj)
@@ -397,13 +439,10 @@ classdef PhotoStimVolumeController < handle
             taskToRelease=obj.hOutputTask;
             armGateToRelease=obj.hArmGateTask;
             obj.hArmGateTask=[];
-            simulatedTTLToRelease=obj.hSimulatedTTLTask;
-            obj.hSimulatedTTLTask=[];
             obj.hOutputTask=[];
             obj.outputTaskConfigured=false;
             obj.prepared=false; obj.armed=false;
             obj.releaseTask(armGateToRelease);
-            obj.releaseTask(simulatedTTLToRelease);
             obj.releaseTask(taskToRelease);
             % The volume monitor intentionally survives PREP/ARM/STOP.
             % It is owned by stopVolumeCounter/delete.
@@ -522,22 +561,19 @@ classdef PhotoStimVolumeController < handle
             try
                 obj.hOutputTask.createDOChan(obj.outputDevice,obj.outputChannel);
                 startSource=obj.counterOutput;
-                if ~isempty(obj.externalArmSource)
-                    if obj.simulateExternalTTL
-                        obj.hSimulatedTTLTask=dabs.ni.daqmx.Task('PhotoStim_SimulatedExternalTTL');
-                        obj.hSimulatedTTLTask.createCOPulseChanTime(obj.counterDevice,3, ...
-                            'PhotoStimSimTTL',.001,.001,0);
-                        obj.hSimulatedTTLTask.cfgImplicitTiming('DAQmx_Val_FiniteSamps',1);
-                        obj.hSimulatedTTLTask.control('DAQmx_Val_Task_Verify');
-                    end
+                if ~isempty(obj.externalArmSource) || isfield(obj.timing,'clockPhaseCorrection')
                     obj.hArmGateTask=dabs.ni.daqmx.Task('PhotoStim_ExternalArmGate');
                     obj.hArmGateTask.createCOPulseChanTime(obj.counterDevice, ...
                         obj.armGateCounterID,'PhotoStimArmGate',1e-6,1e-6,obj.armGateDelayS);
+                    obj.hArmGateTask.channels(1).set('ctrTimebaseSrc', ...
+                        ['/' obj.counterDevice '/100MHzTimebase']);
                     obj.hArmGateTask.cfgImplicitTiming('DAQmx_Val_FiniteSamps',1);
                     obj.hArmGateTask.cfgDigEdgeStartTrig(obj.counterOutput,'DAQmx_Val_Rising');
-                    obj.hArmGateTask.set('armStartTrigType','DAQmx_Val_DigEdge');
-                    obj.hArmGateTask.set('digEdgeArmStartTrigSrc',obj.externalArmSource);
-                    obj.hArmGateTask.set('digEdgeArmStartTrigEdge','DAQmx_Val_Rising');
+                    if ~isempty(obj.externalArmSource)
+                        obj.hArmGateTask.set('armStartTrigType','DAQmx_Val_DigEdge');
+                        obj.hArmGateTask.set('digEdgeArmStartTrigSrc',obj.externalArmSource);
+                        obj.hArmGateTask.set('digEdgeArmStartTrigEdge','DAQmx_Val_Rising');
+                    end
                     obj.hArmGateTask.control('DAQmx_Val_Task_Verify');
                     startSource=sprintf('/%s/Ctr%dInternalOutput',obj.counterDevice,obj.armGateCounterID);
                 end

@@ -1,0 +1,1002 @@
+{
+  "runs": [
+    {
+      "grab": 1,
+      "plays": [
+        {
+          "play": 1,
+          "gap": 5e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 2,
+          "gap": 5e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 3,
+          "gap": 5.3e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 4,
+          "gap": 4.800000000000001e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 5,
+          "gap": 5.2e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 6,
+          "gap": 5.5e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 7,
+          "gap": 5.1e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 8,
+          "gap": 5.2e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 9,
+          "gap": 5.3e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 10,
+          "gap": 5.3e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 11,
+          "gap": 5.1e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 12,
+          "gap": 5.2e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 6.5e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.6e-07,
+            "errorS": -1.000000000000001e-08,
+            "delayS": 5e-08,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 9.000000000000001e-07,
+                "jitterS": 6.269751809689278e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 5e-08,
+                "phaseS": 7.6e-07,
+                "jitterS": 2.6077387830502587e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 3.0000000000000004e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.1e-07,
+            "startMarginMinS": 4.9e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        }
+      ],
+      "nonzero_buffer_compensation_verified_without_playback": true
+    },
+    {
+      "grab": 2,
+      "plays": [
+        {
+          "play": 1,
+          "gap": 5e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 2,
+          "gap": 4.9e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 3,
+          "gap": 5.2e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 4,
+          "gap": 5.1e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 5,
+          "gap": 5.1e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 6,
+          "gap": 5.1e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 7,
+          "gap": 5.2e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 8,
+          "gap": 5.1e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 9,
+          "gap": 5.2e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 10,
+          "gap": 5.1e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 11,
+          "gap": 5.2e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        },
+        {
+          "play": 12,
+          "gap": 5.1e-07,
+          "count": 1,
+          "calibration": {
+            "rawPhaseS": 4.1e-07,
+            "targetS": 7.5e-07,
+            "correctedPhaseS": 7.5e-07,
+            "errorS": 0,
+            "delayS": 2.8e-07,
+            "edge": "DAQmx_Val_Rising",
+            "trials": [
+              {
+                "delayS": 2e-07,
+                "phaseS": 6.7e-07,
+                "jitterS": 2.5431803842013753e-08,
+                "edge": "DAQmx_Val_Rising"
+              },
+              {
+                "delayS": 2.8e-07,
+                "phaseS": 7.5e-07,
+                "jitterS": 2.5758809570867187e-08,
+                "edge": "DAQmx_Val_Rising"
+              }
+            ],
+            "ticksPerPeriodMean": 126,
+            "ticksPerPeriodMin": 126,
+            "ticksPerPeriodMax": 126,
+            "source": "/PXI1Slot4/PXI_Trig7",
+            "volumeToClockMedianS": 2e-08,
+            "startGateDelayS": 5e-07,
+            "startMarginMedianS": 5.05e-07,
+            "startMarginMinS": 5e-07,
+            "startMarginMaxS": 5.3e-07,
+            "startGateLatencyS": 5.3e-07,
+            "startClockAdvanceTicks": 1
+          },
+          "done": true,
+          "samples": 249488,
+          "expected": 249488
+        }
+      ],
+      "nonzero_buffer_compensation_verified_without_playback": true
+    }
+  ],
+  "output": "all-low; no illumination requested",
+  "complete": true
+}
