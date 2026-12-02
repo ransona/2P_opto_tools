@@ -4159,6 +4159,19 @@ class ScanImageControlWidget(QWidget):
             mode_layout.addWidget(mode_help, 1)
             layout.addWidget(mode_box)
 
+            def update_mode_feedback(result_path, action, result, name=path_name, label=mode_help):
+                if result_path != name or action not in {"imaging", "stimulation"}:
+                    return
+                if isinstance(result, dict) and result.get("error"):
+                    label.setText(f"Mode change failed: {result['error']}")
+                    return
+                if action == "imaging":
+                    label.setText("Imaging mode active — output is continuously HIGH.")
+                else:
+                    label.setText("Raster stimulation mode active — output is LOW until pattern playback.")
+
+            self.raster_result_ready.connect(update_mode_feedback)
+
             def change_raster_mode(index: int, name: str = path_name) -> None:
                 mode = str(mode_combo.itemData(index))
                 mode_help.setText(
@@ -4217,7 +4230,11 @@ class ScanImageControlWidget(QWidget):
     def _set_raster_output_mode(self, path_name: str, mode: str) -> None:
         if mode not in {"imaging", "stimulation"}:
             raise ValueError(f"Unknown Raster output mode: {mode}")
-        self.run_raster(path_name, mode)
+        try:
+            self.run_raster(path_name, mode)
+        except Exception as exc:
+            self.raster_result_ready.emit(path_name, mode, {"error": str(exc)})
+            raise
 
     def _spawn_action(self, path_name: str, label: str, fn: Callable[[str], None]) -> None:
         threading.Thread(target=self._run_action, args=(path_name, label, fn), daemon=True).start()
