@@ -4123,6 +4123,33 @@ class ScanImageControlWidget(QWidget):
         buttons_layout.addStretch(1)
         layout.addWidget(buttons_box)
 
+        if runtime.path_config.raster_enabled:
+            mode_box = QGroupBox("Raster laser output mode")
+            mode_layout = QHBoxLayout(mode_box)
+            mode_layout.addWidget(QLabel("Mode"))
+            mode_combo = QComboBox()
+            mode_combo.addItem("Raster stimulation — normally LOW, pattern controlled", "stimulation")
+            mode_combo.addItem("Imaging — continuously HIGH", "imaging")
+            mode_layout.addWidget(mode_combo, 1)
+            mode_help = QLabel("Switch to Imaging before using the Raster laser for imaging.")
+            mode_help.setWordWrap(True)
+            mode_layout.addWidget(mode_help, 1)
+            layout.addWidget(mode_box)
+
+            def change_raster_mode(index: int, name: str = path_name) -> None:
+                mode = str(mode_combo.itemData(index))
+                mode_help.setText(
+                    "Applying mode…" if mode == "imaging"
+                    else "Applying pattern-controlled Raster stimulation mode…"
+                )
+                self._spawn_action(
+                    name,
+                    f"set Raster output mode: {mode}",
+                    lambda path: self._set_raster_output_mode(path, mode),
+                )
+
+            mode_combo.currentIndexChanged.connect(change_raster_mode)
+
         udp_box = QGroupBox("UDP Messages")
         udp_layout = QVBoxLayout(udp_box)
         udp_text = QPlainTextEdit()
@@ -4163,6 +4190,11 @@ class ScanImageControlWidget(QWidget):
 
         self._set_path_status(path_name, runtime.status)
         self._refresh_path_listener_info(path_name)
+
+    def _set_raster_output_mode(self, path_name: str, mode: str) -> None:
+        if mode not in {"imaging", "stimulation"}:
+            raise ValueError(f"Unknown Raster output mode: {mode}")
+        self.run_raster(path_name, mode)
 
     def _spawn_action(self, path_name: str, label: str, fn: Callable[[str], None]) -> None:
         threading.Thread(target=self._run_action, args=(path_name, label, fn), daemon=True).start()
