@@ -3888,6 +3888,8 @@ class MainWindow(QMainWindow):
             normalized,
             path_name=str(payload["path_name"]) if "path_name" in payload and payload["path_name"] is not None else None,
             exp_id=str(payload["exp_id"]) if "exp_id" in payload and payload["exp_id"] is not None else None,
+            zoom_first=int(payload["zoom_first"]) if payload.get("zoom_first") is not None else None,
+            zoom_last=int(payload["zoom_last"]) if payload.get("zoom_last") is not None else None,
         )
 
     def _handle_gui_control_message(self, payload: bytes, address: tuple[str, int]) -> None:

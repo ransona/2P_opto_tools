@@ -1535,12 +1535,10 @@ class ScanImageControlWidget(QWidget):
         instructions.setWordWrap(True)
         layout.addWidget(instructions)
         controls = QHBoxLayout()
-        run_all = QPushButton("Run full calibration (one click)")
-        run_range = QPushButton("Calibrate zoom range…")
+        run_range = QPushButton("Run calibration for zoom range…")
         prepare = QPushButton("Prepare + arm center strip")
         grab = QPushButton("Set logging + start Grab…")
         select = QPushButton("Analyze TIFF…")
-        controls.addWidget(run_all)
         controls.addWidget(run_range)
         controls.addWidget(prepare)
         controls.addWidget(grab)
@@ -1555,8 +1553,6 @@ class ScanImageControlWidget(QWidget):
         capture_info = {"directory": "", "stem": ""}
         prepare.clicked.connect(lambda: self._spawn_action(
             path_name, "prepare Raster center-strip calibration", self._prepare_raster_calibration))
-        run_all.clicked.connect(lambda: self._spawn_action(
-            path_name, "run full Raster center-strip calibration", self._run_raster_calibration_once))
         def start_range():
             first, ok1 = QInputDialog.getInt(dialog, "Zoom range", "First integer zoom:", 1, 1, 100)
             if not ok1: return
@@ -4568,6 +4564,8 @@ class ScanImageControlWidget(QWidget):
         action: str,
         path_name: str | None = None,
         exp_id: str | None = None,
+        zoom_first: int | None = None,
+        zoom_last: int | None = None,
     ) -> dict[str, object]:
         normalized = action.strip().lower()
         if normalized == "reload_configs":
@@ -4619,7 +4617,10 @@ class ScanImageControlWidget(QWidget):
             self._spawn_action(path_name, "stop listener", self._stop_listener)
             return {"started": True}
         if normalized in {"raster_calibrate", "calibrate_raster"}:
-            self._spawn_action(path_name, "run full Raster center-strip calibration", self._run_raster_calibration_once)
+            if zoom_first is None or zoom_last is None:
+                raise ValueError("raster_calibrate requires integer zoom_first and zoom_last")
+            first, last = int(zoom_first), int(zoom_last)
+            self._spawn_action(path_name, f"calibrate Raster zooms {first}-{last}", lambda name: self._run_raster_calibration_zoom_range(name, first, last))
             return {"started": True}
         raise ValueError(f"Unknown action '{action}'")
 
