@@ -1239,6 +1239,53 @@ class ScanImageControlWidget(QWidget):
             lines = runtime.session.eval(command, timeout_s=runtime.path_config.command_timeout_s)
         self.raster_calibration_ready.emit(path_name, {"stage": "grab_started", "lines": lines, "output_dir": output_dir, "stem": stem, "channels": channel_values})
 
+    def _run_raster_calibration_once(self, path_name: str) -> None:
+        """Run the complete center-strip calibration with one GUI action."""
+        calibration_root = Path(r"V:\temp\raster_scan_calib")
+        calibration_root.mkdir(parents=True, exist_ok=True)
+        self._prepare_raster_calibration(path_name)
+        zoom = self._raster_calibration_timing.get(path_name, {}).get("calibrationZoom", "unknown")
+        zoom_text = str(zoom).replace(".", "p").replace("/", "_")
+        run_dir = calibration_root / f"zoom_{zoom_text}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self._start_raster_calibration_grab(path_name, str(run_dir), "raster_calibration", "1")
+        runtime = self._ensure_session(path_name)
+        deadline = time.monotonic() + max(60.0, runtime.path_config.command_timeout_s * 4)
+        while time.monotonic() < deadline:
+            lines = runtime.session.eval(
+                f"disp(['RASTER_CAL_STATE ' hSI.acqState]);",
+                timeout_s=min(5.0, runtime.path_config.command_timeout_s),
+            )
+            state = next((line[len("RASTER_CAL_STATE "):].strip().lower() for line in lines if line.startswith("RASTER_CAL_STATE ")), "")
+            if state == "idle":
+                break
+            time.sleep(0.25)
+        else:
+            raise MatlabSessionError("Calibration Grab did not finish before timeout")
+        candidates = sorted(
+            [*run_dir.glob("raster_calibration*.tif"), *run_dir.glob("raster_calibration*.tiff")],
+            key=lambda item: item.stat().st_mtime,
+            reverse=True,
+        )
+        if not candidates:
+            raise FileNotFoundError(f"No calibration TIFF was written in {run_dir}")
+        tif_path = str(candidates[0])
+        stack = np.asarray(tifffile.imread(tif_path))
+        if stack.ndim == 2:
+            stack = stack[None, ...]
+        last_page = int(stack.shape[0])
+        first_frame = 1
+        try:
+            with tifffile.TiffFile(tif_path) as reader:
+                description = reader.pages[0].description or ""
+                import re
+                match = re.search(r"frameNumberAcquisition\s*=\s*(\d+)", description)
+                if match:
+                    first_frame = int(match.group(1))
+        except Exception:
+            pass
+        self._analyze_raster_calibration(path_name, tif_path, 1, last_page, first_frame)
+
     def _show_raster_daq_config(self, path_name: str, result: object) -> None:
         if not isinstance(result, dict):
             result = {"status": result}
@@ -1289,9 +1336,11 @@ class ScanImageControlWidget(QWidget):
         instructions.setWordWrap(True)
         layout.addWidget(instructions)
         controls = QHBoxLayout()
+        run_all = QPushButton("Run full calibration (one click)")
         prepare = QPushButton("Prepare + arm center strip")
         grab = QPushButton("Set logging + start Grab…")
         select = QPushButton("Analyze TIFF…")
+        controls.addWidget(run_all)
         controls.addWidget(prepare)
         controls.addWidget(grab)
         controls.addWidget(select)
@@ -1305,6 +1354,8 @@ class ScanImageControlWidget(QWidget):
         capture_info = {"directory": "", "stem": ""}
         prepare.clicked.connect(lambda: self._spawn_action(
             path_name, "prepare Raster center-strip calibration", self._prepare_raster_calibration))
+        run_all.clicked.connect(lambda: self._spawn_action(
+            path_name, "run full Raster center-strip calibration", self._run_raster_calibration_once))
 
         def start_grab():
             calibration_root = Path(r"V:\temp\raster_scan_calib")
