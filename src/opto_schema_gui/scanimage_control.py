@@ -1307,20 +1307,30 @@ class ScanImageControlWidget(QWidget):
             path_name, "prepare Raster center-strip calibration", self._prepare_raster_calibration))
 
         def start_grab():
-            output_dir = QFileDialog.getExistingDirectory(dialog, "Calibration TIFF output folder")
+            calibration_root = Path(r"V:\temp\raster_scan_calib")
+            calibration_root.mkdir(parents=True, exist_ok=True)
+            output_dir = QFileDialog.getExistingDirectory(
+                dialog,
+                "Calibration TIFF output root",
+                str(calibration_root),
+            )
             if not output_dir:
                 return
+            zoom = self._raster_calibration_timing.get(path_name, {}).get("calibrationZoom", "unknown")
+            zoom_text = str(zoom).replace(".", "p").replace("/", "_")
+            run_dir = Path(output_dir) / f"zoom_{zoom_text}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            run_dir.mkdir(parents=True, exist_ok=True)
             stem, ok1 = QInputDialog.getText(dialog, "Calibration filename", "TIFF filename stem:", text="raster_calibration")
             if not ok1 or not stem.strip():
                 return
             channels, ok2 = QInputDialog.getText(dialog, "Saved channels", "Channel numbers to save (comma-separated):", text="1")
             if not ok2:
                 return
-            capture_info.update(directory=output_dir, stem=stem.strip())
+            capture_info.update(directory=str(run_dir), stem=stem.strip())
             self._spawn_action(
                 path_name,
                 "configure logging and start Raster calibration Grab",
-                lambda name: self._start_raster_calibration_grab(name, output_dir, stem.strip(), channels),
+                lambda name: self._start_raster_calibration_grab(name, str(run_dir), stem.strip(), channels),
             )
 
         grab.clicked.connect(start_grab)
