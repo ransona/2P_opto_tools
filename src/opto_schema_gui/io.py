@@ -9,6 +9,8 @@ from .models import CellSpec, ExperimentProject, Pattern, Sequence, SequenceStep
 
 def load_schema(path: str | Path) -> ExperimentProject:
     data = yaml.safe_load(Path(path).read_text()) or {}
+    if data.get("schema_type") == "raster_stim":
+        raise ValueError("This is a raster_stim schema. Open it in Stimulation Schema > Raster schema.")
 
     project_block = data.get("project", {})
     patterns_block = data.get("patterns", {})

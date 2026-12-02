@@ -1,6 +1,6 @@
 # Raster stimulation
 
-The Raster Stimulation tab uses the volume-aligned NI-DAQ controller from
+The **Stimulation Schema → Raster schema** designer uses the volume-aligned NI-DAQ controller from
 `raster_stim`. Python handles pattern editing, persistence and bvGUI UDP;
 MATLAB owns the finite waveform, resonant clock and volume counters. The SLM
 schema editor and its existing Engine configurations remain available.
@@ -58,7 +58,11 @@ custom masks. Do not mix the original MATLAB raster GUI with the Python tab.
 
 ## Design and run
 
-1. Select the launched raster path in **Raster Stimulation**.
+1. Open **Stimulation Schema → Raster schema** and select the launched raster path.
+   Use **New raster schema**, **Open schema**, and **Save schema** for standalone
+   `schema_type: raster_stim`, version 1 YAML files. The SLM loader rejects this
+   schema type. `examples/raster_test_schema.yaml` contains a checkerboard,
+   alternating stripes, and the central strip on frames 1/3/5.
 2. Click **Capture scan from MATLAB**. The design retains the timing/geometry
    snapshot. A subsequent PREP rejects a saved design if the captured scan
    geometry or timing has changed; capture again and review it.
@@ -70,7 +74,8 @@ custom masks. Do not mix the original MATLAB raster GUI with the Python tab.
    hardware resolution. Plane 0 previews the union of per-plane rectangles.
 4. Adjust checker/stripe size, volume interval, residual timing offset, AOM
    delay and ending guard. Click **Save and select for UDP** to persist the
-   named pattern and make it active for bvGUI. Selecting a library entry alone
+   named pattern and publish the full schema under
+   `<configuration>/<path>/raster_schemas/<schema name>.yaml` for bvGUI. Selecting a library entry alone
    loads it for editing; saving activates it for UDP. Manual PREP/Stimulate
    uses the current editor values, including unsaved edits.
 5. Reset the volume counter while idle before each new Grab. GUI-started
@@ -81,6 +86,9 @@ custom masks. Do not mix the original MATLAB raster GUI with the Python tab.
    aligned volume. **Wait for Trigger button** uses the controller's counter
    pulse simulator; press **Trigger** after ARM. **External TTL** requires a
    verified available physical terminal. Select the trigger mode before PREP.
+   **Enable external triggering** turns gating on/off explicitly. With it off,
+   ARM starts at the next aligned volume. With it on, choose the test Trigger
+   button or a physical TTL terminal.
 7. STOP aborts stimulation while preserving the persistent volume divider.
    **Imaging output** drives the gate continuously HIGH; **Stimulation output**
    returns to finite raster gating. These controls do not change laser power,
@@ -89,10 +97,57 @@ custom masks. Do not mix the original MATLAB raster GUI with the Python tab.
 Named designs, selected pattern, calibration values and the captured scan are
 saved atomically in `<configuration>/<path>/raster_patterns.json`. This file
 belongs in the external machine-configuration repository when sharing setup.
-Each machine/path has an independent library. Duration comes from each UDP
-request; the duration spinbox is for manual testing.
+Each machine/path has an independent library. The duration spinbox saves the
+schema's default stimulus duration; bvGUI may override it per request.
 
 ## bvGUI protocol
+
+Use the separate **opto_raster** bvGUI feature. The existing **opto_2p** feature,
+its SLM messages, and the original **opto**/Arduino sender remain unchanged.
+Both Python and MATLAB bvGUI support the new feature. Its fields select
+`schema_name`, `pattern_name`, `duration` (seconds), `external_trigger` (0/1),
+optional `external_arm_source`, `trigger_timeout`, and the raster `host`/`port`.
+The provided raster configuration includes the published **Raster commissioning
+test** schema with pattern **checkerboard_100** ready for selection.
+
+The current microscope computer is `158.109.214.227`; the new feature defaults
+to that host and UDP port **8888**. Its endpoint is independent of the existing
+`opto_2p_listener` settings. Update the raster host if the microscope address
+changes. The Python client's network fallback uses `raster_listener` and
+`raster_port` in bvGUI.ini. BonVision/physical TTL wiring is configured separately.
+
+```json
+{"action":"raster_stimulus","request_id":"trial-42","schema_name":"Raster commissioning test","pattern_name":"checkerboard_100","duration_s":2.5,"external_trigger":false}
+```
+
+With `external_trigger: false`, both saved external terminals and the manual
+Trigger-button simulator are disabled: playback starts at the next eligible
+volume after PREP/ARM. With `true`, supply `external_arm_source` or save a
+physical terminal in the design; the controller waits for that TTL and the
+next volume. A missing physical terminal returns an error. Incoming requests
+never select a hardware terminal automatically.
+
+Both bvGUI clients send this request after resource preload, wait for the
+matching `ready` reply before starting the trial, poll `raster_status` for
+completion, and send `raster_stop` on cleanup/abort. Polling does not trigger
+playback; the configured hardware routes do. Trigger timeout bounds the wait
+if a physical edge never arrives. An idle/aborted output is not reported as
+successful completion. Request IDs correlate responses; do not retry timed-out
+stimulus requests automatically.
+
+Status and stop requests are:
+
+```json
+{"action":"raster_status"}
+{"action":"raster_stop"}
+```
+
+The dedicated port replies from the same endpoint, including when a client
+uses a connected UDP socket. The standard path listener on 1813 also accepts
+these JSON requests. Unknown schemas/patterns, invalid durations, and requests
+while already armed return errors without replacing active output.
+
+### Legacy requests
 
 Both MATLAB and Python bvGUI implementations already send the enabled `opto`
 feature's `opto_command` as a UTF-8 string to port **8888**. Point that endpoint
@@ -125,8 +180,9 @@ software latency before playback begins at an eligible volume. It does not
 provide the pre-armed physical-onset timing of the SLM trial protocol.
 
 UDP requests disable the manual Trigger-button simulator, so the UDP packet
-itself requests playback. An explicitly saved physical external-arm terminal
-still waits for its hardware TTL and the next volume. Requests while already
+itself requests playback. Raw legacy strings retain a saved physical terminal.
+JSON requests use `external_trigger` (default false) to explicitly override
+that choice. Requests while already
 armed/running are rejected rather than replacing active output. There is no
 automatic retry or request queue. Use STOP to cancel before a new request.
 
@@ -139,9 +195,14 @@ Changing scan geometry requires recapturing/reviewing the design and resetting
 the divider while idle. Custom masks include flyback slots in the controller's
 frames-per-volume indexing; select actual imaging planes when drawing.
 
-The resonant sample clock and existing DAQ assignments are preserved. Requested
-duration rounds up to whole volumes, including skipped volumes in alternating
-schedules. Sample timing has roughly 1 µs resolution at the commissioned rate.
+The resonant sample clock and existing DAQ assignments are preserved. The
+record length is the requested duration rounded up by at most one resonant
+tick, rather than a whole final volume. Skipped volumes remain low inside that
+duration. Sample timing has roughly 1 µs resolution at the commissioned rate.
+The final low guard is included in the requested duration; requests shorter
+than that guard can contain no illuminated ticks. Restart MATLAB after updating
+the controller class: an already-loaded legacy object retains its old duration
+behavior until replaced in a fresh session.
 The ending guard may truncate the final plane. Negative offsets are clipped
 inside each stimulated volume, preventing a leading tick from illuminating
 the preceding skipped volume. Optical spatial alignment still requires

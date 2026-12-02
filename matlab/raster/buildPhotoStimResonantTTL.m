@@ -116,6 +116,20 @@ for volumeIdx = 1:options.everyNthVolume:recordVolumes
     end
 end
 
+if isfield(options,'stimDurationS')
+    validateattributes(options.stimDurationS,{'numeric'},{'scalar','finite','positive'});
+    % Preserve volume alignment, but stop the finite record at the requested
+    % duration instead of rounding its length up to a complete final volume.
+    durationTicks = ceil(options.stimDurationS*tickRate);
+    waveform = waveform(1:min(numel(waveform),leadingTicks+durationTicks));
+    if offGuardTicks > 0
+        waveform(max(1,numel(waveform)-offGuardTicks+1):end)=false;
+    else
+        waveform(end)=false;
+    end
+    timing.requestedDurationS = options.stimDurationS;
+end
+
 timing.sampleRateHz = tickRate;
 timing.sampleClockMode = 'resonantTimebase';
 timing.sampleClockSource = timing.resonantTimebaseTerminal;

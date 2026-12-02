@@ -58,6 +58,8 @@ from PyQt6.QtWidgets import (
 from .legacy_matlab_codec import build_ready_message, extract_legacy_command
 from .io import load_schema
 from .raster import RasterLibrary, opto_duration, raster_command, raster_result
+from .raster_simulation import RasterSimulation
+from .raster_protocol import resolve_raster_request
 from .matlab_bridge import (
     ExperimentContext,
     MachineConfig,
@@ -262,6 +264,7 @@ class PathRuntime:
     session: MatlabSession | None = None
     udp_listener: "UdpListener | None" = None
     raster_listener: "UdpListener | None" = None
+    raster_simulation: RasterSimulation = field(default_factory=RasterSimulation)
     status: str = "stopped"
     launched: bool = False
     session_lost: bool = False
@@ -414,12 +417,13 @@ class PathTabWidgets:
 
 
 class UdpListener(threading.Thread):
-    def __init__(self, path_name: str, host: str, port: int, signals: _ControlSignals):
+    def __init__(self, path_name: str, host: str, port: int, signals: _ControlSignals, message_signal=None):
         super().__init__(daemon=True)
         self.path_name = path_name
         self.host = host
         self.port = port
         self.signals = signals
+        self.message_signal = message_signal if message_signal is not None else signals.udp_message
         self._stop_event = threading.Event()
         self._socket: socket.socket | None = None
 
@@ -438,7 +442,7 @@ class UdpListener(threading.Thread):
                 except OSError:
                     break
                 try:
-                    self.signals.udp_message.emit(self.path_name, payload, address)
+                    self.message_signal.emit(self.path_name, payload, address)
                 except Exception as exc:  # pragma: no cover - defensive thread guard
                     self.signals.log_message.emit(
                         f"[{self.path_name}] UDP listener handler error: {exc}"
@@ -1048,6 +1052,7 @@ class RepoVersionDialog(QDialog):
 
 class ScanImageControlWidget(QWidget):
     raster_result_ready = pyqtSignal(str, str, object)
+    raster_udp_message = pyqtSignal(str, bytes, tuple)
 
     def raster_library(self, path_name):
         return RasterLibrary(self._runtimes[path_name].path_config.directory / "raster_patterns.json")
@@ -1058,14 +1063,8 @@ class ScanImageControlWidget(QWidget):
         runtime = self._ensure_session(path_name)
         with runtime.lock:
             if runtime.session.simulated:
-                if action == "capture":
-                    result = dict(pixelsPerLine=512, linesPerFrame=512, framesPerVolume=5,
-                                  framePeriodS=0.0333, volumeDurationS=0.1665, simulated=True)
-                else:
-                    if design is not None:
-                        design.validate()
-                    result = dict(simulated=True, action=action, stimDurationS=duration,
-                                  pattern=design.pattern if design else None)
+                result = runtime.raster_simulation.execute(action, design, duration,
+                                                            acquiring=runtime.status == "acquiring")
             else:
                 result = raster_result(runtime.session.eval(
                     raster_command(action, design, duration),
@@ -1074,21 +1073,36 @@ class ScanImageControlWidget(QWidget):
             self.signals.log_message.emit(f"[{path_name}] raster {action}: {json.dumps(result)}")
             return result
 
-    def _raster_udp(self, path_name, command, address, request_id=""):
+    def _handle_raster_udp_message(self, path_name, payload, address):
+        message = self._extract_json_command(payload)
+        if message is None:
+            message = payload.decode("utf-8", errors="replace").strip()
+        self._raster_udp(path_name, message, address, dedicated=True)
+
+    def _raster_udp(self, path_name, command, address, request_id="", dedicated=False):
         def worker():
-            reply = dict(action="opto_stimulus", request_id=request_id)
+            action = command.get("action", "raster_stimulus") if isinstance(command, dict) else "opto_stimulus"
+            reply = dict(action=action, request_id=command.get("request_id", request_id) if isinstance(command, dict) else request_id)
             try:
-                duration = opto_duration(command)
-                design = self.raster_library(path_name).selected()
-                # The UDP request itself is the start request. Manual Trigger
-                # simulation applies only to interactive PREP/ARM tests.
-                design.simulate_external_ttl = False
-                result = self.run_raster(path_name, "stimulate", design, duration)
-                reply.update(status="ready", duration_s=duration, raster=result)
+                if action in {"raster_status", "raster_stop"}:
+                    result = self.run_raster(path_name, "status" if action == "raster_status" else "stop")
+                    reply.update(status="ready", idle=not result.get("armed", False), raster=result)
+                elif action in {"opto_stimulus", "opto", "raster_stimulus"}:
+                    directory = self._runtimes[path_name].path_config.directory
+                    design, duration, identity = resolve_raster_request(command, directory)
+                    result = self.run_raster(path_name, "stimulate", design, duration)
+                    reply.update(status="ready", duration_s=duration, raster=result, **identity)
+                else:
+                    raise ValueError(f"Unsupported raster action: {action}")
             except Exception as exc:
                 reply.update(status="error", error=str(exc))
                 self.signals.log_message.emit(f"[{path_name}] raster UDP error: {exc}")
-            self._send_json_reply(path_name, address, reply)
+            if dedicated:
+                runtime = self._runtimes.get(path_name)
+                if runtime and runtime.raster_listener:
+                    runtime.raster_listener.send(json.dumps(reply).encode(), address)
+            else:
+                self._send_json_reply(path_name, address, reply)
         threading.Thread(target=worker, daemon=True).start()
 
     def __init__(
@@ -1135,6 +1149,7 @@ class ScanImageControlWidget(QWidget):
         self.signals.path_udp_log.connect(self._append_path_udp_log)
         self.signals.waveform_test_result.connect(lambda *_: None)
         self.signals.udp_message.connect(self._handle_udp_message)
+        self.raster_udp_message.connect(self._handle_raster_udp_message)
         self.signals.remote_prompt_response.connect(self._handle_remote_prompt_response)
         self.signals.matlab_session_lost.connect(self._show_matlab_session_lost_prompt)
         self.signals.show_connecting_dialog.connect(self._show_connecting_dialog)
@@ -5738,8 +5753,8 @@ class ScanImageControlWidget(QWidget):
         self.signals.path_udp_log.emit(path_name, udp_line)
 
         runtime = self._runtimes.get(path_name)
-        if action in {"opto_stimulus", "opto", "raster_stimulus"}:
-            self._raster_udp(path_name, str(message.get("opto_command", "")), address,
+        if action in {"opto_stimulus", "opto", "raster_stimulus", "raster_status", "raster_stop"}:
+            self._raster_udp(path_name, message, address,
                              str(message.get("request_id", "")))
             return
         log_actions = {
@@ -7856,7 +7871,7 @@ class ScanImageControlWidget(QWidget):
             if runtime.path_config.raster_enabled and raster_port > 0 and raster_port != runtime.path_config.listener_port:
                 runtime.raster_listener = UdpListener(
                     path_name=path_name, host=runtime.path_config.listener_host,
-                    port=raster_port, signals=self.signals)
+                    port=raster_port, signals=self.signals, message_signal=self.raster_udp_message)
                 runtime.raster_listener.start()
         self._refresh_path_listener_info(path_name)
 

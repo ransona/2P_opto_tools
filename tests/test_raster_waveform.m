@@ -24,6 +24,11 @@ assert(isequal(scheduled(1:166320),allHigh));
 assert(~any(scheduled(166321:332640)));
 assert(isequal(scheduled(332641:end),allHigh));
 assert(~any(allHigh(end-meta.offGuardTicks+1:end)),'End guard must remain low.');
+[finite,finiteMeta]=buildPhotoStimResonantTTL(t,struct('pattern','checkerboard', ...
+    'recordVolumes',7,'stimDurationS',1.0));
+assert(numel(finite)==997950,'Duration must be bounded by resonant ticks, not whole volumes.');
+assert(abs(finiteMeta.windowDurationS-1.0)<1/997950);
+assert(~any(finite(end-finiteMeta.offGuardTicks+1:end)),'Requested-duration tail must be low.');
 failed=false;
 try
     buildPhotoStimResonantTTL(t,struct('pattern','custom','customMask',true(512,511,5)));

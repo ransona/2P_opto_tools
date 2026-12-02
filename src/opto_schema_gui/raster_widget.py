@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from pathlib import Path
 
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from matplotlib.widgets import RectangleSelector
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
                             QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                             QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from .raster import PATTERNS, RasterDesign
+from .raster_schema import RasterSchema, RasterStimulus, load_raster_schema, save_raster_schema
 
 
 class RasterWidget(QWidget):
@@ -20,6 +21,9 @@ class RasterWidget(QWidget):
         super().__init__(parent)
         self.control = control
         self.design = RasterDesign()
+        self.schema = RasterSchema()
+        self.schema_path = None
+        self._schema_owned = False
         self._loading = False
         layout = QHBoxLayout(self)
         controls = QWidget()
@@ -30,8 +34,19 @@ class RasterWidget(QWidget):
         scroll.setMinimumWidth(420)
         scroll.setMaximumWidth(520)
         layout.addWidget(scroll, 1)
+        self.schema_file = QLabel("Schema type: raster_stim • Unsaved schema")
+        self.schema_file.setWordWrap(True)
+        panel.addWidget(self.schema_file)
+        file_buttons = QHBoxLayout()
+        for title, callback in (("New raster schema", self.new_schema),
+                                ("Open schema", self.open_schema), ("Save schema", self.save_schema)):
+            button = QPushButton(title)
+            button.clicked.connect(lambda _, callback=callback: callback())
+            file_buttons.addWidget(button)
+        panel.addLayout(file_buttons)
         form = QFormLayout()
         panel.addLayout(form)
+        self.schema_name = QLineEdit(self.schema.name)
         self.path = QComboBox()
         self.saved = QComboBox()
         self.name = QLineEdit("Default checkerboard")
@@ -50,25 +65,37 @@ class RasterWidget(QWidget):
         self.external.setPlaceholderText("Empty = next volume on ARM")
         self.trigger_mode = QComboBox()
         self.trigger_mode.addItems(["Next volume on ARM", "Wait for Trigger button", "External TTL"])
-        for label, widget in (("ScanImage path", self.path), ("Saved pattern", self.saved),
+        self.external_enabled = QCheckBox("Enable external triggering")
+        self.external_enabled.toggled.connect(self.external_toggled)
+        self.trigger_mode.currentIndexChanged.connect(
+            lambda index: self.external_enabled.setChecked(index != 0) if not self._loading else None)
+        for label, widget in (("Schema name", self.schema_name), ("ScanImage path", self.path), ("Schema pattern", self.saved),
                               ("Pattern name", self.name), ("Pattern", self.pattern),
                               ("Checker size (pixels)", self.checker), ("Stripe height (pixels)", self.stripe),
                               ("Every Nth volume", self.interval), ("Preview / draw plane", self.plane),
-                              ("Manual duration (s)", self.duration), ("Timing offset (µs)", self.offset),
+                              ("Stimulus duration (s)", self.duration), ("Timing offset (µs)", self.offset),
                               ("AOM delay (µs)", self.aom), ("End guard (ms)", self.guard),
-                              ("Trigger mode", self.trigger_mode), ("External arm terminal", self.external)):
+                              ("", self.external_enabled), ("Trigger mode", self.trigger_mode), ("External arm terminal", self.external)):
             form.addRow(label, widget)
         self.geometry = QLabel("Capture the scan configuration from MATLAB to begin.")
         self.geometry.setWordWrap(True)
         panel.addWidget(self.geometry)
+        panel.addWidget(QLabel("Manual schema test: PREP → ARM → TRIGGER"))
+        manual = QHBoxLayout()
+        self.manual_buttons = {}
+        for title, action in (("PREP", "prep"), ("ARM", "arm"), ("TRIGGER", "trigger"), ("STOP", "stop")):
+            button = QPushButton(title)
+            button.clicked.connect(lambda _, action=action: self.action(action))
+            self.manual_buttons[action] = button
+            manual.addWidget(button)
+        panel.addLayout(manual)
         for buttons in (
             [("Refresh paths", self.refresh_paths), ("Capture scan from MATLAB", lambda: self.action("capture"))],
             [("Save and select for UDP", self.save), ("Clear rectangles", self.clear)],
-            [("Reset counter (idle)", lambda: self.action("reset")), ("PREP", lambda: self.action("prep"))],
-            [("ARM", lambda: self.action("arm")), ("Stimulate", lambda: self.action("stimulate"))],
-            [("Trigger", lambda: self.action("trigger")), ("Stimulation output", lambda: self.action("stimulation"))],
+            [("Reset counter (idle)", lambda: self.action("reset")), ("Stimulate", lambda: self.action("stimulate"))],
+            [("Stimulation output", lambda: self.action("stimulation"))],
             [("Imaging output (continuous HIGH)", lambda: self.action("imaging"))],
-            [("STOP stimulation", lambda: self.action("stop")), ("Status", lambda: self.action("status"))],
+            [("Status", lambda: self.action("status"))],
         ):
             row = QHBoxLayout()
             for title, callback in buttons:
@@ -77,7 +104,7 @@ class RasterWidget(QWidget):
                 row.addWidget(button)
             panel.addLayout(row)
         note = QLabel("bvGUI opto_command: second comma-separated number = seconds. "
-                      "UDP uses the saved selected pattern. Duration rounds up to whole volumes. "
+                      "Named UDP requests select a published schema and pattern. Duration uses resonant-clock ticks. "
                       "Reset the counter while idle before each new Grab. "
                       "Draw rectangles on the preview for a custom mask; plane 0 applies to all planes.")
         note.setWordWrap(True)
@@ -129,27 +156,38 @@ class RasterWidget(QWidget):
         self.load_library()
 
     def load_library(self):
-        self.saved.blockSignals(True)
-        self.saved.clear()
+        if self._schema_owned:
+            self.refresh_schema_patterns()
+            return
         try:
             if self.path.currentText():
                 data = self.control.raster_library(self.path.currentText()).read()
-                self.saved.addItems(data["patterns"])
-                self.saved.setCurrentText(data["selected"])
+                self.schema = RasterSchema(name="Machine raster patterns", selected_pattern=data["selected"],
+                    patterns={name: RasterStimulus(design=RasterDesign(**design)) for name, design in data["patterns"].items()})
+                self.schema_name.setText(self.schema.name)
         except Exception as exc:
             self.status.setPlainText(str(exc))
+        self.refresh_schema_patterns()
+
+    def refresh_schema_patterns(self):
+        self.saved.blockSignals(True)
+        self.saved.clear()
+        self.saved.addItems(self.schema.patterns)
+        self.saved.setCurrentText(self.schema.selected_pattern)
         self.saved.blockSignals(False)
         self.load_saved()
 
     def load_saved(self):
-        if not self.path.currentText() or not self.saved.currentText():
-            self.design = RasterDesign()
-            self.preview()
+        if not self.saved.currentText():
             return
         try:
-            data = self.control.raster_library(self.path.currentText()).read()
-            self.design = RasterDesign(**data["patterns"][self.saved.currentText()])
+            self.schema.selected_pattern = self.saved.currentText()
+            stimulus = self.schema.patterns[self.schema.selected_pattern]
+            # Keep editor mutations independent until Save/PREP snapshots them.
+            from copy import deepcopy
+            self.design = deepcopy(stimulus.design)
             self._loading = True
+            self.duration.setValue(stimulus.duration_s)
             self.name.setText(self.saved.currentText())
             self.pattern.setCurrentText(self.design.pattern)
             for widget, value in ((self.checker, self.design.checker_size), (self.stripe, self.design.stripe_height),
@@ -159,6 +197,8 @@ class RasterWidget(QWidget):
             self.external.setText(self.design.external_arm_source)
             self.trigger_mode.setCurrentIndex(1 if self.design.simulate_external_ttl else
                                              (2 if self.design.external_arm_source else 0))
+            enabled = self.design.external_trigger_enabled
+            self.external_enabled.setChecked(enabled if enabled is not None else self.trigger_mode.currentIndex() != 0)
             self._loading = False
             self.preview()
         except Exception as exc:
@@ -166,7 +206,7 @@ class RasterWidget(QWidget):
             self.status.setPlainText(str(exc))
 
     def edited_design(self):
-        if self.trigger_mode.currentIndex() == 2 and not self.external.text().strip():
+        if self.external_enabled.isChecked() and self.trigger_mode.currentIndex() == 2 and not self.external.text().strip():
             raise ValueError("Enter the external TTL arm terminal")
         return RasterDesign(pattern=self.pattern.currentText(), checker_size=self.checker.value(),
                             stripe_height=self.stripe.value(), every_nth_volume=self.interval.value(),
@@ -174,6 +214,7 @@ class RasterWidget(QWidget):
                             guard_ms=self.guard.value(),
                             external_arm_source=self.external.text().strip() if self.trigger_mode.currentIndex() == 2 else "",
                             simulate_external_ttl=self.trigger_mode.currentIndex() == 1,
+                            external_trigger_enabled=self.external_enabled.isChecked(),
                             rectangles=[r[:] for r in self.design.rectangles], scan=dict(self.design.scan))
 
     def save(self):
@@ -181,10 +222,79 @@ class RasterWidget(QWidget):
             if not self.path.currentText():
                 raise ValueError("Select a raster-enabled ScanImage configuration first")
             self.control.raster_library(self.path.currentText()).save(self.name.text().strip(), self.edited_design())
-            self.load_library()
+            self.update_schema()
+            self.publish_schema()
+            self.refresh_schema_patterns()
             self.status.setPlainText("Saved and selected for bvGUI UDP stimulation.")
         except Exception as exc:
             QMessageBox.warning(self, "Raster pattern", str(exc))
+
+    def external_toggled(self, checked):
+        if self._loading:
+            return
+        if not checked:
+            self.trigger_mode.setCurrentIndex(0)
+        elif self.trigger_mode.currentIndex() == 0:
+            self.trigger_mode.setCurrentIndex(1)
+
+    def publish_schema(self):
+        from .raster_schema import schema_filename
+        directory = self.control._runtimes[self.path.currentText()].path_config.directory / "raster_schemas"
+        save_raster_schema(directory / schema_filename(self.schema.name), self.schema)
+
+    def update_schema(self):
+        stimulus = RasterStimulus(self.duration.value(), self.edited_design())
+        stimulus.validate()
+        name = self.name.text().strip()
+        if not name:
+            raise ValueError("Enter a pattern name")
+        self.schema.name = self.schema_name.text().strip()
+        self.schema.patterns[name] = stimulus
+        self.schema.selected_pattern = name
+        self.schema.validate()
+        self._schema_owned = True
+
+    def new_schema(self):
+        self.schema = RasterSchema()
+        self.schema_path = None
+        self._schema_owned = True
+        self.schema_name.setText(self.schema.name)
+        self.schema_file.setText("Schema type: raster_stim • Unsaved schema")
+        self.refresh_schema_patterns()
+        self.status.setPlainText("New raster schema. PREP → ARM → TRIGGER tests the selected pattern.")
+
+    def open_schema(self, path=None):
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Open raster stimulus schema", "", "Raster schemas (*.yaml *.yml)")
+        if not path:
+            return
+        try:
+            self.schema = load_raster_schema(path)
+            self.schema_path = Path(path)
+            self._schema_owned = True
+            self.schema_name.setText(self.schema.name)
+            self.schema_file.setText(f"Schema type: raster_stim • {self.schema_path}")
+            self.refresh_schema_patterns()
+            self.status.setPlainText(f"Opened raster schema: {path}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Raster schema", str(exc))
+
+    def save_schema(self, path=None):
+        if path is None:
+            path = self.schema_path
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Save raster stimulus schema", "raster_schema.yaml", "Raster schemas (*.yaml *.yml)")
+        if not path:
+            return
+        try:
+            self.update_schema()
+            save_raster_schema(path, self.schema)
+            self.schema_path = Path(path)
+            self.schema_file.setText(f"Schema type: raster_stim • {self.schema_path}")
+            self.refresh_schema_patterns()
+            self.status.setPlainText(f"Saved raster schema: {path}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Raster schema", str(exc))
 
     def clear(self):
         self.design.rectangles.clear()
@@ -233,7 +343,8 @@ class RasterWidget(QWidget):
         self.axes.set(title="Requested mask (ideal pixels)", xlabel="X pixel", ylabel="Y pixel")
         self.canvas.draw_idle()
         self.geometry.setText(f"{width} × {height}, {planes} frames/volume. " +
-                              ("Captured from MATLAB." if self.design.scan else "No live scan captured."))
+                              ("Simulated scan basis." if self.design.scan.get("simulated") else
+                               ("Captured from MATLAB." if self.design.scan else "No live scan captured.")))
 
     def action(self, action):
         path = self.path.currentText()

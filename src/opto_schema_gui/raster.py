@@ -37,6 +37,7 @@ class RasterDesign:
     guard_ms: float = 10.0
     external_arm_source: str = ""
     simulate_external_ttl: bool = False
+    external_trigger_enabled: bool | None = None
     # Rectangles use zero-based half-open image coordinates; plane 0 means all planes.
     rectangles: list[list[int]] = field(default_factory=list)
     scan: dict = field(default_factory=dict)
@@ -44,6 +45,8 @@ class RasterDesign:
     def validate(self):
         if self.pattern not in PATTERNS:
             raise ValueError("Unknown raster pattern")
+        if self.external_trigger_enabled is not None and not isinstance(self.external_trigger_enabled, bool):
+            raise ValueError("external_trigger_enabled must be a boolean")
         for value in (self.checker_size, self.stripe_height, self.every_nth_volume):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError("Pattern sizes and volume interval must be positive integers")
@@ -69,11 +72,15 @@ class RasterDesign:
 
     def options(self):
         self.validate()
+        enabled = self.external_trigger_enabled
+        if enabled is None:
+            enabled = self.simulate_external_ttl or bool(self.external_arm_source)
         return dict(pattern=self.pattern, checkerSizePixels=self.checker_size,
                     lineBlockSize=self.stripe_height, everyNthVolume=self.every_nth_volume,
                     frameStartOffsetS=self.offset_us * 1e-6,
                     aomOpticalDelayS=self.aom_delay_us * 1e-6, offGuardS=self.guard_ms * 1e-3,
-                    externalArmSource=self.external_arm_source, simulateExternalTTL=self.simulate_external_ttl,
+                    externalArmSource=self.external_arm_source if enabled else "",
+                    simulateExternalTTL=enabled and self.simulate_external_ttl,
                     rectangles=self.rectangles, scanBasis=self.scan)
 
 
