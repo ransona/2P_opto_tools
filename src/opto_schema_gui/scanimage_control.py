@@ -1293,6 +1293,27 @@ class ScanImageControlWidget(QWidget):
                 image = all_frame_average
                 if image.shape != (line_count, p):
                     raise ValueError(f"TIFF frame shape {image.shape} does not match {(line_count, p)}")
+                # Combine the requested rows before locating the bar. A
+                # full-line intensity centroid is biased by background noise.
+                profile = np.median(image[0::2], axis=0)
+                smooth = np.convolve(np.pad(profile, (3, 3), mode="edge"), np.ones(7) / 7, mode="valid")
+                level = np.median(smooth) + (np.max(smooth) - np.median(smooth)) / 2
+                peak = int(np.argmax(smooth))
+                left = right = peak
+                while left > 0 and smooth[left - 1] > level:
+                    left -= 1
+                while right < p - 1 and smooth[right + 1] > level:
+                    right += 1
+                # Interpolate half-height crossings in pixel-center coordinates.
+                lo = float(left) + 0.5
+                hi = float(right) + 0.5
+                if left > 0 and smooth[left] != smooth[left - 1]:
+                    lo = left - 0.5 + (level - smooth[left - 1]) / (smooth[left] - smooth[left - 1])
+                if right < p - 1 and smooth[right] != smooth[right + 1]:
+                    hi = right + 0.5 + (smooth[right] - level) / (smooth[right] - smooth[right + 1])
+                bar_center = (lo + hi) / 2
+                direction = -1 if bool(timing.get("reverseLineRead", False)) else 1
+                edge_delay = direction * (np.interp(bar_center, np.arange(p + 1), edges) - edges[p // 2])
                 baseline = np.median(image, axis=1)
                 # The bar is present on every frame. Subtract each line's
                 # background and use all positive signal; no contrast or
@@ -1314,7 +1335,7 @@ class ScanImageControlWidget(QWidget):
                 first_direction = valid_rows & ~reverse
                 first_direction_phase = phase[first_direction]
                 if first_direction_phase.size:
-                    phase0[-1] = float(np.median(first_direction_phase))
+                    phase0[-1] = float(edge_delay)
                 phase_blocks, row_blocks = [], []
                 for block in range(16):
                     rows = np.arange((block * line_count) // 16, ((block + 1) * line_count) // 16)
@@ -1358,8 +1379,11 @@ class ScanImageControlWidget(QWidget):
             "averagedVolumes": int(max(1, all_count // frames_per_volume)),
             "framesPerVolume": frames_per_volume,
             "analysisMode": "all_frame_average_first_line_direction",
+            "barCenterPixels": float(bar_center),
+            "barEdgesPixels": [float(lo), float(hi)],
+            "selectedRows": "1,3,5,...",
             "fitFrames": [int(value) for value in frame_numbers[best]],
-            "fitResidualS": float(np.sqrt(np.mean((phase0[best] - first_line_delay) ** 2))),
+            "fitResidualS": None,
         }
 
     def _start_raster_calibration_grab(self, path_name: str, output_dir: str, stem: str, channels: str) -> None:
@@ -1644,8 +1668,11 @@ class ScanImageControlWidget(QWidget):
                     if stack.ndim == 2: stack = stack[None, ...]
                     plane = int(item["fit"].get("fitPlane", 1))
                     fpv = int(item["fit"].get("framesPerVolume", 1))
-                    pages = stack[plane - 1::fpv]
+                    pages = stack if plane <= 0 else stack[plane - 1::fpv]
                     axes[row, col].imshow(np.mean(pages, axis=0), cmap="gray")
+                    measurement = item["fit"] if col == 0 else item["confirmation"]
+                    axes[row, col].axvline(stack.shape[2] / 2 - 0.5, color="cyan", linewidth=0.8)
+                    axes[row, col].axvline(measurement["barCenterPixels"] - 0.5, color="red", linewidth=0.8)
                     axes[row, col].set_title(f"Zoom {item['zoom']} — {'before' if col == 0 else 'corrected'}")
                     axes[row, col].axis("off")
             canvas.draw_idle(); dialog.show(); dialog.raise_(); dialog.activateWindow()
@@ -1664,7 +1691,7 @@ class ScanImageControlWidget(QWidget):
             f"Averaged volumes: {fit.get('averagedVolumes', '?')}\n"
             "Frame drift: not measured from volume averages\n"
             f"Line correction: {float(fit.get('lineDeltaS', 0))*1e9:+.3f} ns\n"
-            f"Fit residual: {float(fit.get('fitResidualS', 0))*1e6:.3f} µs\n"
+            "Estimator: median odd-line profile, half-height bar edges\n"
             "These corrections have been applied to the next Raster PREP."
         )
         try:
@@ -1722,7 +1749,7 @@ class ScanImageControlWidget(QWidget):
                 f"Calibration fit — offset={float(fit.get('offsetDeltaS', 0))*1e6:+.3f} µs, "
                 f"frame={float(fit.get('frameDeltaS', 0))*1e6:+.3f} µs, "
                 f"line={float(fit.get('lineDeltaS', 0))*1e9:+.3f} ns, "
-                f"residual={float(fit.get('fitResidualS', 0))*1e6:.3f} µs"
+                "estimator=odd-line bar edges"
             )
         return f"Calibration {stage}"
 
