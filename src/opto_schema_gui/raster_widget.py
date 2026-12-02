@@ -51,9 +51,9 @@ def plane_mask(design, scan, plane):
         return y // design.stripe_height % 2 == 0
     if design.pattern == "allhigh":
         return np.ones((height, width), dtype=bool)
-    if design.pattern == "center_strip_frames_1_3_5":
+    if design.pattern in {"center_strip_frames_1_3_5", "center_strip_all_frames"}:
         first = (width - 100) // 2
-        return (x >= first) & (x < first + 100) & (plane in (1, 3, 5))
+        return (x >= first) & (x < first + 100) & (design.pattern == "center_strip_all_frames" or plane in (1, 3, 5))
     mask = np.zeros((height, width), dtype=bool)
     for x0, y0, x1, y1, target in design.rectangles:
         if target in (0, plane):

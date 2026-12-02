@@ -37,7 +37,7 @@ leadingTimeS = leadingFrames*timing.framePeriodS;
 assert(options.offGuardS >= 0 && options.offGuardS < timing.volumeDurationS, ...
     'offGuardS must be shorter than one volume.');
 pattern = lower(char(options.pattern));
-assert(ismember(pattern,{'stripes','checkerboard','center_strip_frames_1_3_5', ...
+assert(ismember(pattern,{'stripes','checkerboard','center_strip_frames_1_3_5','center_strip_all_frames', ...
     'allhigh','constant_high_test'}), ...
     'pattern must be stripes, checkerboard, center_strip_frames_1_3_5, allhigh, or constant_high_test.');
 assert(options.checkerSizePixels >= 1 && isfinite(options.checkerSizePixels), ...
@@ -90,9 +90,9 @@ for frameIdx = 1:timing.framesPerVolume
         elseif strcmp(pattern,'checkerboard')
             lineMask = mod(floor(x/options.checkerSizePixels) + ...
                 floor((lineIdx-1)/options.checkerSizePixels),2) == 0;
-        elseif strcmp(pattern,'center_strip_frames_1_3_5')
+        elseif strcmp(pattern,'center_strip_frames_1_3_5') || strcmp(pattern,'center_strip_all_frames')
             lineMask = false(1,timing.pixelsPerLine);
-            if any(frameIdx == [1 3 5])
+            if strcmp(pattern,'center_strip_all_frames') || any(frameIdx == [1 3 5])
                 stripStart = floor((timing.pixelsPerLine-100)/2) + 1;
                 lineMask(stripStart:stripStart+99) = true;
             end

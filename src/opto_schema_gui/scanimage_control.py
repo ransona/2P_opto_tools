@@ -1189,7 +1189,7 @@ class ScanImageControlWidget(QWidget):
                 {},
             )
         design = RasterDesign(
-            pattern="center_strip_frames_1_3_5",
+            pattern="center_strip_all_frames",
             scan=scan,
             external_trigger_enabled=False,
         )
@@ -1315,6 +1315,14 @@ class ScanImageControlWidget(QWidget):
                 phase = np.interp(center, np.arange(p + 1, dtype=float), edges) - edges[p // 2]
                 reverse = np.logical_xor(bool(timing.get("reverseLineRead", False)), (np.arange(line_count) + 1) % 2 == 0)
                 phase[reverse] *= -1
+                # The all-frame calibration uses the first line direction:
+                # line 1, 3, 5, ... from every acquired frame. This gives a
+                # direct median offset from the frame centre after ScanImage
+                # has aligned the alternating directions.
+                first_direction = valid_rows & ~reverse
+                first_direction_phase = phase[first_direction]
+                if first_direction_phase.size >= 8:
+                    phase0[-1] = float(np.median(first_direction_phase))
                 phase_blocks, row_blocks = [], []
                 for block in range(16):
                     rows = np.arange((block * line_count) // 16, ((block + 1) * line_count) // 16)
@@ -1324,11 +1332,9 @@ class ScanImageControlWidget(QWidget):
                         continue
                     phase_blocks.append((np.median(forward) + np.median(backward)) / 2)
                     row_blocks.append(float(np.mean(rows)))
-                if len(phase_blocks) < 12:
-                    continue
-                line_fit = np.polyfit(row_blocks, phase_blocks, 1)
-                line_slope[-1] = float(line_fit[0])
-                phase0[-1] = float(line_fit[1])
+                if len(phase_blocks) >= 12:
+                    line_fit = np.polyfit(row_blocks, phase_blocks, 1)
+                    line_slope[-1] = float(line_fit[0])
         frame_numbers = np.asarray(frame_numbers, dtype=int)
         if frame_numbers.size > 1 and not np.all(np.diff(frame_numbers) == 1):
             raise ValueError("Select consecutive pages from one logged channel")
@@ -1345,33 +1351,28 @@ class ScanImageControlWidget(QWidget):
                 "Check the saved channel and that this TIFF contains the displayed strip. "
                 "Bars must be visible on both scan directions and across the frame height."
             )
-        best = np.array([], dtype=int)
-        for slot in np.unique(slots[valid]):
-            indices = np.flatnonzero(valid & (slots == slot))
-            boundaries = np.r_[0, np.flatnonzero((np.diff(relative[indices]) != frames_per_volume) | (np.abs(np.diff(phase0[indices])) > 10e-6)) + 1, indices.size]
-            for start, stop in zip(boundaries[:-1], boundaries[1:]):
-                run = indices[start:stop]
-                if run.size > best.size:
-                    best = run
+        # All frames carry the same calibration bar. Use the median of the
+        # first-direction lines across the complete acquisition; no plane or
+        # volume slot is selected.
+        best = np.flatnonzero(valid)
         if best.size < 3:
-            raise ValueError("Need three consecutive visible volumes on the same plane")
-        fit = np.polyfit(relative[best], phase0[best], 1)
-        first_line_delay = float(fit[1])
+            raise ValueError("Need at least three visible calibration frames")
+        first_line_delay = float(np.median(phase0[best]))
         return {
             "firstLineCenterDelayS": first_line_delay,
             "offsetDeltaS": -first_line_delay,
             # Averaging volumes measures their mean offset; it cannot measure
             # temporal frame drift. Do not infer drift from repeated averages.
             "frameDeltaS": 0.0,
-            "lineDeltaS": -float(np.median(line_slope[best])),
+            "lineDeltaS": 0.0,
             "activeSlots": [int(value) for value in np.unique(slots[active & (relative >= 0)])],
             "triggerSlot": int((trigger_frame - 1) % frames_per_volume + 1),
-            "fitPlane": int(slots[best[0]]),
-            "averagedVolumes": int(plane_counts[int(slots[best[0]])]),
+            "fitPlane": 0,
+            "averagedVolumes": int(sum(plane_counts.values())),
             "framesPerVolume": frames_per_volume,
             "analysisMode": "per_plane_volume_average",
             "fitFrames": [int(value) for value in frame_numbers[best]],
-            "fitResidualS": float(np.sqrt(np.mean((phase0[best] - np.polyval(fit, relative[best])) ** 2))),
+            "fitResidualS": float(np.sqrt(np.mean((phase0[best] - first_line_delay) ** 2))),
         }
 
     def _start_raster_calibration_grab(self, path_name: str, output_dir: str, stem: str, channels: str) -> None:

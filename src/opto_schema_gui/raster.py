@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .matlab_bridge import matlab_string
 
-PATTERNS = ("stripes", "checkerboard", "center_strip_frames_1_3_5", "allhigh", "custom", "hand_drawn")
+PATTERNS = ("stripes", "checkerboard", "center_strip_frames_1_3_5", "center_strip_all_frames", "allhigh", "custom", "hand_drawn")
 
 
 def opto_duration(command: str) -> float:
