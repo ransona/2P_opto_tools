@@ -1224,7 +1224,7 @@ class ScanImageControlWidget(QWidget):
         channel_values = [int(value.strip()) for value in channels.split(",") if value.strip()]
         if not channel_values or any(value < 1 for value in channel_values):
             raise ValueError("Enter saved channel numbers as a comma-separated list, e.g. 1")
-        channel_mask = "[" + " ".join("true" if value in channel_values else "false" for value in range(1, max(channel_values) + 1)) + "]"
+        channel_mask = "[" + " ".join("1" if value in channel_values else "0" for value in range(1, max(channel_values) + 1)) + "]"
         command = (
             f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle'),'ScanImage must be idle before calibration Grab.'); "
             f"if exist({matlab_string(output_dir)},'dir')~=7, mkdir({matlab_string(output_dir)}); end; "
@@ -4372,6 +4372,9 @@ class ScanImageControlWidget(QWidget):
             return {"started": True}
         if normalized == "stop_listener":
             self._spawn_action(path_name, "stop listener", self._stop_listener)
+            return {"started": True}
+        if normalized in {"raster_calibrate", "calibrate_raster"}:
+            self._spawn_action(path_name, "run full Raster center-strip calibration", self._run_raster_calibration_once)
             return {"started": True}
         raise ValueError(f"Unknown action '{action}'")
 
