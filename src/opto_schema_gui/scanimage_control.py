@@ -1258,7 +1258,8 @@ class ScanImageControlWidget(QWidget):
         if not np.all(np.isfinite(edges)) or not np.all(np.diff(edges) > 0):
             raise ValueError("Invalid acquisition pixel mask")
         phase0, line_slope, active, frame_numbers = [], [], [], []
-        plane_sums, plane_counts = {}, {}
+        all_sum = None
+        all_count = 0
         with tifffile.TiffFile(tif_path) as reader:
             if last_page > len(reader.pages):
                 raise ValueError(f"TIFF has {len(reader.pages)} pages, but page {last_page} was requested")
@@ -1272,16 +1273,14 @@ class ScanImageControlWidget(QWidget):
                 number = int(match.group(1))
                 if number < trigger_frame:
                     continue
-                slot = (number - 1) % frames_per_volume + 1
                 image = np.asarray(page.asarray(), dtype=float)
                 if image.shape != (line_count, p):
                     raise ValueError("TIFF dimensions do not match the timing snapshot")
-                if slot not in plane_sums:
-                    plane_sums[slot] = np.zeros_like(image)
-                    plane_counts[slot] = 0
-                plane_sums[slot] += image
-                plane_counts[slot] += 1
-            plane_averages = {slot: image / plane_counts[slot] for slot, image in plane_sums.items()}
+                all_sum = image.copy() if all_sum is None else all_sum + image
+                all_count += 1
+            if all_count == 0:
+                raise ValueError("No calibration frames were found in the selected TIFF range")
+            all_frame_average = all_sum / all_count
             for page_index in range(first_page - 1, last_page):
                 page = reader.pages[page_index]
                 description = page.description or ""
@@ -1289,29 +1288,20 @@ class ScanImageControlWidget(QWidget):
                 if not match:
                     raise ValueError("Use the original logged ScanImage TIFF with frame metadata")
                 frame_numbers.append(int(match.group(1)))
-                slot = (frame_numbers[-1] - 1) % frames_per_volume + 1
-                image = plane_averages.get(slot, np.asarray(page.asarray(), dtype=float))
+                image = all_frame_average
                 if image.shape != (line_count, p):
                     raise ValueError(f"TIFF frame shape {image.shape} does not match {(line_count, p)}")
                 baseline = np.median(image, axis=1)
-                noise = np.maximum(1.0, 1.4826 * np.median(np.abs(image - baseline[:, None]), axis=1))
-                # Use measured noise, rather than a fixed detector-count floor:
-                # real calibration TIFFs can have clearly visible bars below
-                # 30 counts (the old 100-count cutoff erased them entirely).
-                weights = np.maximum(0.0, image - baseline[:, None] - (4 * noise)[:, None])
+                # The bar is present on every frame. Subtract each line's
+                # background and use all positive signal; no contrast or
+                # clipping quality gate is applied.
+                weights = np.maximum(0.0, image - baseline[:, None])
                 mass = np.sum(weights, axis=1)
-                center = (weights @ (np.arange(p, dtype=float) + 0.5)) / np.maximum(mass, 1)
-                profiles = np.stack((np.mean(image[0::2], axis=0), np.mean(image[1::2], axis=0)))
-                profile = np.stack([np.convolve(row, np.ones(11) / 11, mode="valid") for row in profiles])
-                contrast = np.max(profile, axis=1) - np.median(profile, axis=1)
-                profile_noise = np.maximum(1.0, 1.4826 * np.median(np.abs(np.diff(profile, axis=1)), axis=1))
-                is_active = bool(np.all(contrast > 8 * profile_noise))
-                active.append(is_active)
+                center = (weights @ (np.arange(p, dtype=float) + 0.5)) / np.maximum(mass, np.finfo(float).eps)
+                active.append(True)
                 phase0.append(np.nan)
                 line_slope.append(np.nan)
-                if not is_active:
-                    continue
-                valid_rows = (mass > 8 * noise * np.sqrt(p)) & (center > 55) & (center < p - 55)
+                valid_rows = np.ones(line_count, dtype=bool)
                 phase = np.interp(center, np.arange(p + 1, dtype=float), edges) - edges[p // 2]
                 reverse = np.logical_xor(bool(timing.get("reverseLineRead", False)), (np.arange(line_count) + 1) % 2 == 0)
                 phase[reverse] *= -1
@@ -1321,14 +1311,14 @@ class ScanImageControlWidget(QWidget):
                 # has aligned the alternating directions.
                 first_direction = valid_rows & ~reverse
                 first_direction_phase = phase[first_direction]
-                if first_direction_phase.size >= 8:
+                if first_direction_phase.size:
                     phase0[-1] = float(np.median(first_direction_phase))
                 phase_blocks, row_blocks = [], []
                 for block in range(16):
                     rows = np.arange((block * line_count) // 16, ((block + 1) * line_count) // 16)
                     forward = phase[rows[valid_rows[rows] & ~reverse[rows]]]
                     backward = phase[rows[valid_rows[rows] & reverse[rows]]]
-                    if forward.size < 4 or backward.size < 4 or abs(np.median(forward) - np.median(backward)) > 2e-6:
+                    if not forward.size or not backward.size:
                         continue
                     phase_blocks.append((np.median(forward) + np.median(backward)) / 2)
                     row_blocks.append(float(np.mean(rows)))
@@ -1344,13 +1334,8 @@ class ScanImageControlWidget(QWidget):
         line_slope = np.asarray(line_slope, dtype=float)
         active = np.asarray(active, dtype=bool)
         valid = np.isfinite(phase0) & (relative >= 0)
-        if np.count_nonzero(valid) < 2:
-            raise ValueError(
-                f"Calibration TIFF: {np.count_nonzero(active)} of {len(active)} frames have detectable bars; "
-                f"{np.count_nonzero(valid)} pass the row/parity fit. "
-                "Check the saved channel and that this TIFF contains the displayed strip. "
-                "Bars must be visible on both scan directions and across the frame height."
-            )
+        if not np.any(valid):
+            raise ValueError("Calibration TIFF contains no finite line-center measurements")
         # All frames carry the same calibration bar. Use the median of the
         # first-direction lines across the complete acquisition; no plane or
         # volume slot is selected.
@@ -1368,9 +1353,9 @@ class ScanImageControlWidget(QWidget):
             "activeSlots": [int(value) for value in np.unique(slots[active & (relative >= 0)])],
             "triggerSlot": int((trigger_frame - 1) % frames_per_volume + 1),
             "fitPlane": 0,
-            "averagedVolumes": int(sum(plane_counts.values())),
+            "averagedVolumes": int(max(1, all_count // frames_per_volume)),
             "framesPerVolume": frames_per_volume,
-            "analysisMode": "per_plane_volume_average",
+            "analysisMode": "all_frame_average_first_line_direction",
             "fitFrames": [int(value) for value in frame_numbers[best]],
             "fitResidualS": float(np.sqrt(np.mean((phase0[best] - first_line_delay) ** 2))),
         }
@@ -1669,8 +1654,8 @@ class ScanImageControlWidget(QWidget):
         summary = (
             f"First-line bar-center delay: {first_line_delay_us:+.3f} µs\n"
             f"Frame offset correction: {float(fit.get('offsetDeltaS', 0))*1e6:+.3f} µs\n"
-            f"Analyzed plane: {fit.get('fitPlane', '?')} (TIFF acquisition frames {fit.get('fitFrames', [])})\n"
-            f"Averaged volumes: {fit.get('averagedVolumes', '?')} per plane\n"
+            f"Analyzed frames: all planes/frames (TIFF acquisition frames {fit.get('fitFrames', [])})\n"
+            f"Averaged volumes: {fit.get('averagedVolumes', '?')}\n"
             "Frame drift: not measured from volume averages\n"
             f"Line correction: {float(fit.get('lineDeltaS', 0))*1e9:+.3f} ns\n"
             f"Fit residual: {float(fit.get('fitResidualS', 0))*1e6:.3f} µs\n"

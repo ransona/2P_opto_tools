@@ -32,7 +32,7 @@ def test_known_bar_delay(tmp_path, reverse, drift_pixels, intensity):
     assert fit["offsetDeltaS"] == pytest.approx(-expected_delay, abs=1e-10)
     assert fit["lineDeltaS"] == pytest.approx(0, abs=1e-12)
     assert fit["frameDeltaS"] == pytest.approx(0, abs=1e-12)
-    assert fit["averagedVolumes"] == 20
+    assert fit["averagedVolumes"] == 4
     assert fit["activeSlots"] == [1, 2, 3, 4, 5]
     assert fit["fitPlane"] == 0
     assert fit["fitFrames"] == list(range(1, 21))
