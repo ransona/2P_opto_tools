@@ -39,13 +39,14 @@ def main():
         capture = raster_result(workspace.eval(raster_command("capture")))
         schema = load_raster_schema(root / "examples" / "raster_test_schema.yaml")
         stimulus = schema.patterns[schema.selected_pattern]
-        stimulus.design.scan = capture
-        stimulus.design.offset_us = initial["controller"]["frameStartOffsetS"] * 1e6
-        stimulus.design.aom_delay_us = initial["controller"]["aomOpticalDelayS"] * 1e6
+        schema.scan_config = capture
+        schema.offset_us = initial["controller"]["frameStartOffsetS"] * 1e6
+        schema.aom_delay_us = initial["controller"]["aomOpticalDelayS"] * 1e6
         stimulus.design.guard_ms = initial["controller"]["offGuardS"] * 1000
         stimulus.design.simulate_external_ttl = True
         stimulus.design.external_trigger_enabled = True
         save_raster_schema(output / "live_test.raster.yaml", schema)
+        stimulus = schema.effective_stimulus()
         for action in ("prep", "arm", "trigger", "stop"):
             state()
             changed = True

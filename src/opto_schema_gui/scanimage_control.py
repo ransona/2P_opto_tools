@@ -1087,11 +1087,13 @@ class ScanImageControlWidget(QWidget):
                 if action in {"raster_status", "raster_stop"}:
                     result = self.run_raster(path_name, "status" if action == "raster_status" else "stop")
                     reply.update(status="ready", idle=not result.get("armed", False), raster=result)
-                elif action in {"opto_stimulus", "opto", "raster_stimulus"}:
-                    directory = self._runtimes[path_name].path_config.directory
-                    design, duration, identity = resolve_raster_request(command, directory)
-                    result = self.run_raster(path_name, "stimulate", design, duration)
-                    reply.update(status="ready", duration_s=duration, raster=result, **identity)
+                elif action in {"opto_stimulus", "opto", "raster_stimulus", "raster_describe"}:
+                    design, duration, identity = resolve_raster_request(command, self.schema_root)
+                    if action == "raster_describe":
+                        reply.update(status="ready", duration_s=duration, **identity)
+                    else:
+                        result = self.run_raster(path_name, "stimulate", design, duration)
+                        reply.update(status="ready", duration_s=duration, raster=result, **identity)
                 else:
                     raise ValueError(f"Unsupported raster action: {action}")
             except Exception as exc:
@@ -5777,7 +5779,7 @@ class ScanImageControlWidget(QWidget):
         self.signals.path_udp_log.emit(path_name, udp_line)
 
         runtime = self._runtimes.get(path_name)
-        if action in {"opto_stimulus", "opto", "raster_stimulus", "raster_status", "raster_stop"}:
+        if action in {"opto_stimulus", "opto", "raster_stimulus", "raster_describe", "raster_status", "raster_stop"}:
             self._raster_udp(path_name, message, address,
                              str(message.get("request_id", "")))
             return

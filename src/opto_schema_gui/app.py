@@ -3678,14 +3678,12 @@ class MainWindow(QMainWindow):
 
         self.main_tabs = QTabWidget()
         self.main_tabs.addTab(self.scanimage_control, "ScanImage Control")
-        self.raster_widget = RasterWidget(self.scanimage_control)
-        self.schema_type_tabs = QTabWidget()
-        self.schema_type_tabs.addTab(self.schema_splitter, "SLM schema")
-        self.schema_type_tabs.addTab(self.raster_widget, "Raster schema")
-        self.main_tabs.addTab(self.schema_type_tabs, "Stimulation Schema")
+        self.main_tabs.addTab(self.schema_splitter, "Stimulation Schema")
         self.main_tabs.addTab(self.online_activity_widget, "Online activity")
         self.main_tabs.addTab(self.diagnostics_widget, "Diagnostics")
         self.main_tabs.addTab(self.flatten_window, "Flatten Window")
+        self.raster_widget = RasterWidget(self.scanimage_control)
+        self.main_tabs.addTab(self.raster_widget, "Raster Schema")
         self.setCentralWidget(self.main_tabs)
 
         self.add_pattern_btn.clicked.connect(self.add_pattern)
@@ -3785,8 +3783,7 @@ class MainWindow(QMainWindow):
             schema_type = str(values["schema_type"])
             if schema_type not in {"slm", "raster_stim"}:
                 raise ValueError("schema_type must be slm or raster_stim")
-            self.schema_type_tabs.setCurrentIndex(1 if schema_type == "raster_stim" else 0)
-            self.main_tabs.setCurrentWidget(self.schema_type_tabs)
+            self.main_tabs.setCurrentWidget(self.raster_widget if schema_type == "raster_stim" else self.schema_splitter)
             applied["schema_type"] = schema_type
         if "main_tab" in values:
             applied["main_tab"] = self._set_main_tab(values["main_tab"])
@@ -3857,6 +3854,10 @@ class MainWindow(QMainWindow):
             "scanimage": self.scanimage_control.get_remote_state(),
             "raster_schema": {"name": self.raster_widget.schema.name,
                               "path": str(self.raster_widget.schema_path or ""),
+                              "mouse_id": self.raster_widget.mouse_id.text(),
+                              "common_schema": self.raster_widget.common_schema.isChecked(),
+                              "pattern_names": list(self.raster_widget.schema.patterns),
+                              "scan_config": self.raster_widget.schema.scan_config.get("configFile", ""),
                               "pattern": self.raster_widget.saved.currentText(),
                               "status": self.raster_widget.status.toPlainText()},
         }
@@ -3873,8 +3874,7 @@ class MainWindow(QMainWindow):
             path = Path(str(payload.get("schema_path", "")))
             load_raster_schema(path)
             self.raster_widget.open_schema(path)
-            self.schema_type_tabs.setCurrentIndex(1)
-            self.main_tabs.setCurrentWidget(self.schema_type_tabs)
+            self.main_tabs.setCurrentWidget(self.raster_widget)
             return {"schema_path": str(path)}
         if normalized in {"raster_capture", "raster_prep", "raster_arm", "raster_trigger", "raster_stop", "raster_status", "raster_reset"}:
             self.raster_widget.action(normalized.removeprefix("raster_"))

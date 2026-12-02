@@ -36,6 +36,20 @@ catch
     failed=true;
 end
 assert(failed,'Mismatched geometry must be rejected.');
+basis=struct('configFile','C:\test\scan.cfg','configFileHash','abc', ...
+    'pixelsPerLine',512,'linesPerFrame',512,'framesPerVolume',5,'mroiEnable',false, ...
+    'bidirectional',true,'reverseLineRead',false,'fillFractionSpatial',0.9,'linePhase',0, ...
+    'scanZoomFactor',6,'scanRotation',0,'scanAngleMultiplierFast',1,'scanAngleMultiplierSlow',1, ...
+    'scanAngleShiftFast',0,'scanAngleShiftSlow',0,'planeZOffsets',[0 30 60 90 120], ...
+    'numDiscardFlybackFrames',0);
+validateRasterScanBinding(basis,basis);
+for key={'configFile','configFileHash','scanZoomFactor','framesPerVolume','planeZOffsets'}
+    changed=basis;
+    if ischar(changed.(key{1})), changed.(key{1})='different'; else, changed.(key{1})=999; end
+    failed=false;
+    try validateRasterScanBinding(basis,changed); catch, failed=true; end
+    assert(failed,'Mismatched scan config must fail before DAQ preparation.');
+end
 files=[dir(fullfile(fileparts(testRoot),'matlab','raster','*.m')); ...
     dir(fullfile(fileparts(testRoot),'examples','raster-configs','scanimage-r2019b','Raster','Raster','*.m'))];
 for k=1:numel(files)

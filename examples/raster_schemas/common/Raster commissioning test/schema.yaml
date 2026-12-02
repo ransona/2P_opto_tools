@@ -1,6 +1,12 @@
 schema_type: raster_stim
-version: 1
+version: 2
 name: Raster commissioning test
+mouse_id: ''
+common_schema: true
+timing:
+  offset_us: 0.0
+  aom_delay_us: 1.0
+scan_config: {}
 selected_pattern: checkerboard_100
 patterns:
   checkerboard_100:
@@ -10,29 +16,23 @@ patterns:
       checker_size: 100
       stripe_height: 10
       every_nth_volume: 1
-      offset_us: 0.0
-      aom_delay_us: 1.0
       guard_ms: 10.0
       external_arm_source: ''
       simulate_external_ttl: true
       external_trigger_enabled: true
       rectangles: []
-      scan: {}
   alternating_stripes:
-    duration_s: 1.0
+    duration_s: 0.25
     design:
       pattern: stripes
       checker_size: 100
       stripe_height: 10
       every_nth_volume: 2
-      offset_us: 0.0
-      aom_delay_us: 1.0
       guard_ms: 10.0
       external_arm_source: ''
       simulate_external_ttl: true
       external_trigger_enabled: true
       rectangles: []
-      scan: {}
   center_strip_planes_1_3_5:
     duration_s: 0.5
     design:
@@ -40,11 +40,8 @@ patterns:
       checker_size: 100
       stripe_height: 10
       every_nth_volume: 1
-      offset_us: 0.0
-      aom_delay_us: 1.0
       guard_ms: 10.0
       external_arm_source: ''
       simulate_external_ttl: true
       external_trigger_enabled: true
       rectangles: []
-      scan: {}

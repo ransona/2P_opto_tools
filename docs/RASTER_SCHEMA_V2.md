@@ -1,0 +1,66 @@
+# Raster schema ownership and compatibility — 2026-12-02
+
+## SLM compatibility check
+
+The original SLM Stimulation Schema tab is restored directly under main tab
+index 1. Its nested Pattern Editor/Sequence Editor controls and connections
+are unchanged. Raster is appended as a separate main tab, so the existing
+ScanImage, schema, online activity, diagnostics and flatten-window indexes
+remain 0–4.
+
+`tests/test_slm_compatibility.py` compares the original upstream editor classes
+and existing MainWindow handlers with commit `5863ab0`. All original editor
+classes match; 166 existing MainWindow/editor methods match, apart from the
+four main-window methods that add or expose the raster tab. Removing only the
+two raster-tab statements reproduces the complete upstream UI construction.
+The SLM models file is unchanged, accounting for Windows line endings.
+The original SLM storage, save/load/import and toolbar behavior are retained.
+The loader's raster-type rejection guard prevents opening a raster file as SLM.
+
+The existing bvGUI opto_2p and Arduino opto MAT feature definitions are unchanged,
+and the ten existing opto/SLM helper methods match their original implementation.
+Only the separate opto_raster feature was updated.
+
+## Schema v2
+
+- Uses the same configured save_root/schema_root and
+  `<root>/<mouse ID>/<schema name>/schema.yaml` convention as SLM.
+- Common schemas use `<root>/common/<schema name>/schema.yaml` and explicit
+  common_schema=true in bvGUI. Missing mouse schemas never fall back to common.
+- Every schema owns its scan-config binding, timing offset and AOM delay.
+- Named patterns own independent durations and masks; no duration override is
+  accepted from bvGUI. Its feature definitions contain common_schema and no
+  duration field. The experiment mouse ID is supplied for mouse-specific lookup.
+- Left/right arrows, add/copy/delete, draft retention and vertical per-plane
+  masks are available in the separate raster designer.
+- PREP, ARM and manual Trigger reject mismatched scan files/geometry.
+
+## Validation
+
+60 Python raster-system tests and eight bvGUI raster tests passed. Coverage
+includes SLM compatibility, shared-root storage and collision protection,
+mouse/common ownership, independent pattern durations, shared schema timing,
+arrow navigation, per-plane masks, unbound drafts, config mismatch checks,
+both trigger modes and the complete simulated bvGUI-to-GUI workflow.
+
+MATLAB R2019b offline waveform and binding tests passed. The MATLAB bvGUI
+client test verifies both trigger modes, common_schema and the absence of
+duration overrides against a loopback mock.
+
+The installed commissioning schema was migrated to
+`\\ar-lab-nas1\DataServer\opto_schemas\common\Raster commissioning test\schema.yaml`.
+Its three pattern durations are 1 s, 0.25 s and 0.5 s; its schema timing offset
+is -9.95 us and AOM delay is 1 us. The old machine-local file and a copy of the
+previous shared file are retained as migration backups outside the code repo.
+
+Live playback through the running GUI passed for manual PREP/ARM/Trigger and
+the named common-schema UDP request. The test commanded zero nominal beam
+power (SI5.7 displays its minimum LUT entry as 0.1%), generated the expected
+finite samples, stopped and restored the original power/logging/acquisition
+settings. A deliberately wrong zoom binding returned a config-mismatch error
+without arming or generating additional samples. Temporary mismatch-test
+schema files were removed after that check.
+
+ScanImage was left idle with stimulation unarmed. The common schema is open
+in the new raster tab. This does not independently verify optical output,
+spatial alignment or external physical input wiring.

@@ -1,4 +1,5 @@
 """Exercise the real Qt tab and listener through UDP, using simulated MATLAB."""
+
 import json
 import os
 import shutil
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtGui import QFont, QFontDatabase
 
 from opto_schema_gui import matlab_bridge
@@ -44,12 +45,35 @@ def gui(monkeypatch, tmp_path):
         QFontDatabase.addApplicationFont(str(font))
         app.setFont(QFont("Segoe UI", 9))
     repo = Path(__file__).resolve().parents[1]
-    monkeypatch.setattr(matlab_bridge, "get_config_root_setting", lambda: repo / "examples" / "raster-configs")
-    monkeypatch.setattr(ScanImageControlWidget, "_ensure_config_root_selected", lambda self: None)
-    monkeypatch.setattr(ScanImageControlWidget, "_resource_monitor_worker", lambda self: None)
-    monkeypatch.setattr(ScanImageControlWidget, "_initialize_diagnostic_log", lambda self: tmp_path / "diagnostic.log")
-    monkeypatch.setattr(ScanImageControlWidget, "_initialize_resource_log", lambda self: tmp_path / "resource.log")
+    monkeypatch.setattr(
+        matlab_bridge,
+        "get_config_root_setting",
+        lambda: repo / "examples" / "raster-configs",
+    )
+    monkeypatch.setattr(
+        ScanImageControlWidget, "_ensure_config_root_selected", lambda self: None
+    )
+    monkeypatch.setattr(
+        ScanImageControlWidget, "_resource_monitor_worker", lambda self: None
+    )
+    monkeypatch.setattr(
+        ScanImageControlWidget,
+        "_initialize_diagnostic_log",
+        lambda self: tmp_path / "diagnostic.log",
+    )
+    monkeypatch.setattr(
+        ScanImageControlWidget,
+        "_initialize_resource_log",
+        lambda self: tmp_path / "resource.log",
+    )
+
+    def warning(*args):
+        raise AssertionError(str(args[-1]))
+
+    monkeypatch.setattr(QMessageBox, "warning", warning)
     control = ScanImageControlWidget(lambda: None, ExperimentProject)
+    control.save_root = tmp_path / "schemas"
+    control.schema_root = control.save_root
     config = matlab_bridge.load_machine_config(repo, "scanimage-r2019b", "Raster")
     path = config.paths["Raster"]
     for script in ("start_script.m", "stop_script.m"):
@@ -83,10 +107,14 @@ def test_tab_captures_design_saves_and_receives_bvgui_packet(gui, tmp_path):
     assert result["simulated"]
     assert widget.design.scan["framesPerVolume"] == 5
     widget.plane.setValue(3)
-    widget.draw_rectangle(SimpleNamespace(xdata=20, ydata=40), SimpleNamespace(xdata=100, ydata=150))
+    widget.draw_rectangle(
+        SimpleNamespace(xdata=20, ydata=40), SimpleNamespace(xdata=100, ydata=150)
+    )
     widget.name.setText("Plane 3 rectangle")
     widget.save()
-    saved = control.raster_library("Raster").selected()
+    from opto_schema_gui.raster_schema import load_raster_schema
+
+    saved = load_raster_schema(widget.schema_path).effective_stimulus().design
     assert saved.pattern == "custom"
     assert saved.rectangles == [[20, 40, 100, 150, 3]]
     widget.resize(1200, 900)
@@ -96,12 +124,26 @@ def test_tab_captures_design_saves_and_receives_bvgui_packet(gui, tmp_path):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(0.02)
         deadline = time.monotonic() + 2
-        while control._runtimes["Raster"].raster_listener._socket is None and time.monotonic() < deadline:
+        while (
+            control._runtimes["Raster"].raster_listener._socket is None
+            and time.monotonic() < deadline
+        ):
             app.processEvents()
-        sock.sendto(b"100,2.5,50,0.5", ("127.0.0.1", path.raster_listener_port))
+        sock.sendto(
+            json.dumps(
+                dict(
+                    action="raster_stimulus",
+                    schema_name=widget.schema.name,
+                    pattern_name=widget.schema.selected_pattern,
+                    mouse_id="TEST",
+                    common_schema=False,
+                )
+            ).encode(),
+            ("127.0.0.1", path.raster_listener_port),
+        )
         reply = receive(app, sock)
         assert reply["status"] == "ready"
-        assert reply["duration_s"] == 2.5
+        assert reply["duration_s"] == 1.0
         assert reply["raster"]["simulated"] is True
         assert calls[-1][0][2].rectangles == [[20, 40, 100, 150, 3]]
         sock.sendto(b"100,nan,50,0.5", ("127.0.0.1", path.raster_listener_port))
@@ -114,12 +156,20 @@ def test_json_udp_and_config_defaults(gui):
     assert path.workspace_transport == "udp"
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(0.02)
-        sock.sendto(json.dumps(dict(action="opto_stimulus", opto_command="99,0.25,10,1",
-                                   request_id="trial-123")).encode(), ("127.0.0.1", path.listener_port))
+        sock.sendto(
+            json.dumps(
+                dict(
+                    action="opto_stimulus",
+                    opto_command="99,0.25,10,1",
+                    request_id="trial-123",
+                )
+            ).encode(),
+            ("127.0.0.1", path.listener_port),
+        )
         reply = receive(app, sock)
         assert reply["request_id"] == "trial-123"
-        assert reply["duration_s"] == 0.25
-        assert reply["raster"]["pattern"] == "checkerboard"
+        assert reply["status"] == "error"
+        assert "duration" in reply["error"]
 
 
 def test_simulated_experiment_starts_via_event_transport(gui):
@@ -131,22 +181,36 @@ def test_simulated_experiment_starts_via_event_transport(gui):
 
 def test_main_window_contains_raster_tab(gui, monkeypatch):
     from opto_schema_gui.app import MainWindow
+
     monkeypatch.setattr(MainWindow, "_start_gui_control_listener", lambda self: None)
     window = MainWindow()
-    assert "Stimulation Schema" in [window.main_tabs.tabText(i) for i in range(window.main_tabs.count())]
-    assert window.schema_type_tabs.tabText(1) == "Raster schema"
-    assert window.schema_type_tabs.widget(1) is window.raster_widget
+    assert "Stimulation Schema" in [
+        window.main_tabs.tabText(i) for i in range(window.main_tabs.count())
+    ]
+    assert window.main_tabs.widget(1) is window.schema_splitter
+    assert [window.main_tabs.tabText(i) for i in range(5)] == [
+        "ScanImage Control",
+        "Stimulation Schema",
+        "Online activity",
+        "Diagnostics",
+        "Flatten Window",
+    ]
+    assert window.main_tabs.widget(5) is window.raster_widget
     window.scanimage_control.shutdown()
     window.close()
 
 
 def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
     from opto_schema_gui.raster_schema import load_raster_schema
+
     app, control, widget, path, calls = gui
-    sample = Path(__file__).resolve().parents[1] / "examples" / "raster_test_schema.yaml"
+    sample = (
+        Path(__file__).resolve().parents[1] / "examples" / "raster_test_schema.yaml"
+    )
     widget.open_schema(sample)
     assert widget.schema.selected_pattern == "checkerboard_100"
     assert widget.trigger_mode.currentText() == "Wait for Trigger button"
+    control.run_raster("Raster", "capture")
     widget.duration.setValue(0.5)
     saved = tmp_path / "test.raster.yaml"
     widget.save_schema(saved)
@@ -176,7 +240,10 @@ def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
     # Simulated volume edges complete the record after the trigger has arrived.
     control._runtimes["Raster"].status = "acquiring"
     finished = control.run_raster("Raster", "status")
-    assert finished["completed"] and finished["generatedSamples"] == finished["expectedSamples"]
+    assert (
+        finished["completed"]
+        and finished["generatedSamples"] == finished["expectedSamples"]
+    )
     assert not click("stop")["armed"]
     widget.resize(1200, 1000)
     widget.show()
@@ -186,18 +253,25 @@ def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
 
 def test_named_schema_pattern_duration_and_trigger_override_udp(gui):
     app, control, widget, path, calls = gui
-    sample = Path(__file__).resolve().parents[1] / "examples" / "raster_test_schema.yaml"
+    sample = (
+        Path(__file__).resolve().parents[1] / "examples" / "raster_test_schema.yaml"
+    )
     widget.open_schema(sample)
-    widget.save()
     control.run_raster("Raster", "capture")
+    widget.save()
     control._runtimes["Raster"].status = "acquiring"
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(0.02)
         # Connected UDP sockets only accept replies from the request endpoint.
         sock.connect(("127.0.0.1", path.raster_listener_port))
-        request = dict(action="raster_stimulus", schema_name="Raster commissioning test",
-                       pattern_name="alternating_stripes", duration_s=0.25,
-                       external_trigger=False, request_id="named-pattern")
+        request = dict(
+            action="raster_stimulus",
+            schema_name="Raster commissioning test",
+            pattern_name="alternating_stripes",
+            common_schema=True,
+            external_trigger=False,
+            request_id="named-pattern",
+        )
         sock.send(json.dumps(request).encode())
         reply = receive(app, sock)
         assert reply["status"] == "ready", reply
@@ -227,6 +301,7 @@ def test_external_trigger_checkbox_disables_saved_gate(gui):
 
 def test_complete_bvgui_run_against_raster_gui(gui, tmp_path, monkeypatch):
     import sys
+
     bvgui_root = Path(__file__).resolve().parents[2] / "bvGUI-raster"
     if not bvgui_root.exists():
         pytest.skip("bvGUI checkout is not present for cross-app integration")
@@ -235,10 +310,13 @@ def test_complete_bvgui_run_against_raster_gui(gui, tmp_path, monkeypatch):
     from bvgui.models import FeatureInstance, Protocol, Stimulus
     from bvgui.runtime import ExperimentRunner
     import threading
+
     app, control, widget, path, calls = gui
-    widget.open_schema(Path(__file__).resolve().parents[1] / "examples" / "raster_test_schema.yaml")
-    widget.save()
+    widget.open_schema(
+        Path(__file__).resolve().parents[1] / "examples" / "raster_test_schema.yaml"
+    )
     control.run_raster("Raster", "capture")
+    widget.save()
     control._runtimes["Raster"].status = "acquiring"
     config = load_machine_config("ar-lab-tl1")
     config.local_save_root = tmp_path / "bvdata"
@@ -250,18 +328,42 @@ def test_complete_bvgui_run_against_raster_gui(gui, tmp_path, monkeypatch):
     runner = ExperimentRunner(config, [], lambda _: None)
     runner.bonvision_backend_mode = "simulated"
     runner.timeline_backend_mode = "simulated"
+
     def reject_slm(*args):
         raise AssertionError("Raster must never invoke opto_2p")
+
     monkeypatch.setattr(runner, "_start_opto_trial", reject_slm)
-    protocol = Protocol(sequence_repeats="1", iti="0", randomize=False, stimuli=[Stimulus(features=[
-        FeatureInstance(type="opto_raster", params=dict(enable="1", schema_name="Raster commissioning test",
-            pattern_name="alternating_stripes", duration="0.05", external_trigger="0"))])])
+    protocol = Protocol(
+        sequence_repeats="1",
+        iti="0",
+        randomize=False,
+        stimuli=[
+            Stimulus(
+                features=[
+                    FeatureInstance(
+                        type="opto_raster",
+                        params=dict(
+                            enable="1",
+                            schema_name="Raster commissioning test",
+                            pattern_name="alternating_stripes",
+                            common_schema="true",
+                            external_trigger="0",
+                        ),
+                    )
+                ]
+            )
+        ],
+    )
     outcome = {}
+
     def run():
         try:
-            outcome["artifacts"] = runner.run(protocol, "TEST", [], test_mode=True, pause_after_preload_s=0)
+            outcome["artifacts"] = runner.run(
+                protocol, "TEST", [], test_mode=True, pause_after_preload_s=0
+            )
         except Exception as exc:
             outcome["error"] = exc
+
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
     deadline = time.monotonic() + 10
@@ -278,11 +380,121 @@ def test_gui_restart_closes_session_before_launching_replacement(gui, monkeypatc
     app, control, widget, path, calls = gui
     runtime = control._runtimes["Raster"]
     events = []
-    runtime.session = SimpleNamespace(simulated=False, exit_and_wait=lambda: events.append("exit"),
-                                      stop=lambda: events.append("disconnect"))
+    runtime.session = SimpleNamespace(
+        simulated=False,
+        exit_and_wait=lambda: events.append("exit"),
+        stop=lambda: events.append("disconnect"),
+    )
     monkeypatch.setattr(control, "_ensure_session", lambda *a, **k: runtime)
-    monkeypatch.setattr(control, "_stop_listener", lambda *a: events.append("listeners"))
+    monkeypatch.setattr(
+        control, "_stop_listener", lambda *a: events.append("listeners")
+    )
     monkeypatch.setattr(control, "_launch_path", lambda *a: events.append("launch"))
     control._restart_path("Raster")
     assert events == ["exit", "disconnect", "listeners", "launch"]
     assert runtime.session is None
+
+
+def test_pattern_arrows_preserve_unsaved_masks_durations_and_schema_timing(gui):
+    app, control, widget, path, calls = gui
+    control.run_raster("Raster", "capture")
+    widget.duration.setValue(0.25)
+    widget.offset.setValue(-9.95)
+    widget.aom.setValue(2)
+    widget.pattern.setCurrentText("stripes")
+    widget.add_pattern()
+    widget.duration.setValue(0.75)
+    widget.pattern.setCurrentText("checkerboard")
+    widget.previous_pattern.click()
+    assert widget.duration.value() == 0.25 and widget.pattern.currentText() == "stripes"
+    widget.next_pattern.click()
+    assert widget.duration.value() == 0.75
+    assert widget.offset.value() == -9.95 and widget.aom.value() == 2
+    widget.copy_pattern()
+    assert len(widget.schema.patterns) == 3
+    widget.delete_pattern()
+    assert len(widget.schema.patterns) == 2
+    assert widget.save_schema()
+    from opto_schema_gui.raster_schema import load_raster_schema
+
+    saved = load_raster_schema(widget.schema_path)
+    assert sorted(s.duration_s for s in saved.patterns.values()) == [0.25, 0.75]
+
+
+def test_all_planes_are_vertically_stacked_and_plane_specific(gui, tmp_path):
+    from opto_schema_gui.raster_widget import plane_mask
+
+    app, control, widget, path, calls = gui
+    control.run_raster("Raster", "capture")
+    widget.pattern.setCurrentText("center_strip_frames_1_3_5")
+    assert len(widget.plane_axes) == 5
+    assert [bool(axes.images[0].get_array().any()) for axes in widget.plane_axes] == [
+        True,
+        False,
+        True,
+        False,
+        True,
+    ]
+    widget.plane.setValue(3)
+    widget.draw_rectangle(
+        SimpleNamespace(xdata=1, ydata=2), SimpleNamespace(xdata=30, ydata=40)
+    )
+    assert [bool(axes.images[0].get_array().any()) for axes in widget.plane_axes] == [
+        False,
+        False,
+        True,
+        False,
+        False,
+    ]
+    positions = [axes.get_subplotspec().rowspan.start for axes in widget.plane_axes]
+    assert positions == [0, 1, 2, 3, 4]
+    widget.resize(1280, 1000)
+    widget.show()
+    app.processEvents()
+    widget.grab().save(str(tmp_path / "stacked-plane-designer.png"))
+    widget.figure.savefig(tmp_path / "all-five-plane-masks.png", dpi=80)
+
+
+def test_mouse_and_common_storage_box_uses_shared_roots(gui):
+    app, control, widget, path, calls = gui
+    widget.mouse_id.setText("MOUSE_X")
+    widget.schema_name.setText("Patterns A")
+    assert widget.save_schema()
+    assert (
+        widget.schema_path
+        == control.save_root / "MOUSE_X" / "Patterns A" / "schema.yaml"
+    )
+    widget.common_schema.setChecked(True)
+    assert not widget.mouse_id.isEnabled()
+    assert widget.save_schema()
+    assert (
+        widget.schema_path
+        == control.save_root / "common" / "Patterns A" / "schema.yaml"
+    )
+
+
+def test_named_udp_mismatch_rejected_without_arming_or_stopping_scan(gui):
+    app, control, widget, path, calls = gui
+    control.run_raster("Raster", "capture")
+    widget.common_schema.setChecked(True)
+    assert widget.save_schema()
+    control._runtimes["Raster"].raster_simulation.scan_config["scanZoomFactor"] = 2
+    control._runtimes["Raster"].status = "acquiring"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(0.02)
+        sock.sendto(
+            json.dumps(
+                dict(
+                    action="raster_stimulus",
+                    schema_name=widget.schema.name,
+                    pattern_name=widget.schema.selected_pattern,
+                    common_schema=True,
+                )
+            ).encode(),
+            ("127.0.0.1", path.raster_listener_port),
+        )
+        reply = receive(app, sock)
+    assert reply["status"] == "error" and "mismatch" in reply["error"]
+    runtime = control._runtimes["Raster"]
+    assert not runtime.raster_simulation.state["armed"]
+    assert runtime.status == "acquiring"

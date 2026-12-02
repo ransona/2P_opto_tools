@@ -101,7 +101,7 @@ def main():
         assert abs(report["manual_completed"]["windowDurationS"]-expected) <= 1/report["manual_completed"]["sampleRateHz"]
         print("Manual GUI PREP/ARM/TRIGGER completed with exact finite sample count", flush=True)
         report["named_ready"] = request(dict(action="raster_stimulus", request_id="live-gui-named-250ms",
-            schema_name="Raster commissioning test", pattern_name="alternating_stripes", duration_s=0.25,
+            schema_name="Raster commissioning test", pattern_name="alternating_stripes", common_schema=True,
             external_trigger=False), port=8888)
         report["named_completed"] = wait_completed()
         assert report["named_completed"]["pattern"] == "stripes"

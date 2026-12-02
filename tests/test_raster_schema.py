@@ -4,13 +4,21 @@ import pytest
 import yaml
 
 from opto_schema_gui.io import load_schema
-from opto_schema_gui.raster_schema import RasterSchema, load_raster_schema, save_raster_schema
+from opto_schema_gui.raster_schema import (
+    RasterSchema,
+    load_raster_schema,
+    save_raster_schema,
+)
 from opto_schema_gui.raster_simulation import RasterSimulation
 from opto_schema_gui.raster_protocol import resolve_raster_request
+from opto_schema_gui.raster_schema import raster_schema_path, validate_scan_binding
+from copy import deepcopy
 
 
 def test_raster_schema_round_trip_and_slm_rejection(tmp_path):
-    sample = Path(__file__).resolve().parents[1] / "examples" / "raster_test_schema.yaml"
+    sample = (
+        Path(__file__).resolve().parents[1] / "examples" / "raster_test_schema.yaml"
+    )
     schema = load_raster_schema(sample)
     assert len(schema.patterns) == 3
     path = tmp_path / "copy.yaml"
@@ -20,13 +28,15 @@ def test_raster_schema_round_trip_and_slm_rejection(tmp_path):
         load_schema(path)
 
 
-@pytest.mark.parametrize("mutation", ["type", "version", "selection", "duration", "pattern"])
+@pytest.mark.parametrize(
+    "mutation", ["type", "version", "selection", "duration", "pattern"]
+)
 def test_invalid_raster_schema_rejected(tmp_path, mutation):
     data = RasterSchema().as_dict()
     if mutation == "type":
         data["schema_type"] = "slm"
     elif mutation == "version":
-        data["version"] = 2
+        data["version"] = 99
     elif mutation == "selection":
         data["selected_pattern"] = "missing"
     elif mutation == "duration":
@@ -46,6 +56,7 @@ def test_lifecycle_rejects_out_of_order_and_duplicate_trigger():
     with pytest.raises(ValueError, match="PREP"):
         simulation.execute("trigger")
     stimulus = RasterSchema().patterns["checkerboard_100"]
+    stimulus.design.scan = simulation.execute("capture")
     simulation.execute("prep", stimulus.design, stimulus.duration_s)
     simulation.execute("arm")
     with pytest.raises(ValueError, match="already armed"):
@@ -56,14 +67,130 @@ def test_lifecycle_rejects_out_of_order_and_duplicate_trigger():
     assert simulation.execute("stop")["armed"] is False
 
 
-@pytest.mark.parametrize("patch", [{"schema_name":"../escape"}, {"pattern_name":"missing"},
-    {"duration_s":0}, {"duration_s":float('nan')}, {"external_trigger":"false"},
-    {"external_trigger":True}])
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"schema_name": "../escape"},
+        {"pattern_name": "missing"},
+        {"duration_s": 0},
+        {"duration_s": float("nan")},
+        {"external_trigger": "false"},
+        {"external_trigger": True},
+    ],
+)
 def test_named_request_validation(tmp_path, patch):
-    schema = RasterSchema()
-    save_raster_schema(tmp_path / "raster_schemas" / (schema.name + ".yaml"), schema)
-    request = dict(schema_name=schema.name, pattern_name=schema.selected_pattern,
-                   duration_s=1, external_trigger=False)
+    schema = RasterSchema(scan_config=RasterSimulation().execute("capture"))
+    save_raster_schema(raster_schema_path(tmp_path, "TEST", schema.name), schema)
+    request = dict(
+        schema_name=schema.name,
+        pattern_name=schema.selected_pattern,
+        mouse_id="TEST",
+        external_trigger=False,
+    )
     request.update(patch)
     with pytest.raises(ValueError):
         resolve_raster_request(request, tmp_path)
+
+
+def test_schema_timing_scan_and_pattern_durations_have_one_owner(tmp_path):
+    from opto_schema_gui.raster_schema import RasterStimulus
+    from opto_schema_gui.raster import RasterDesign
+
+    schema = RasterSchema(
+        offset_us=-9.95,
+        aom_delay_us=2,
+        scan_config=RasterSimulation().execute("capture"),
+    )
+    schema.patterns["second"] = RasterStimulus(0.25, RasterDesign(pattern="stripes"))
+    data = schema.as_dict()
+    assert data["version"] == 2
+    assert data["timing"] == dict(offset_us=-9.95, aom_delay_us=2)
+    for pattern in data["patterns"].values():
+        assert not set(pattern["design"]) & {"offset_us", "aom_delay_us", "scan"}
+    assert schema.effective_stimulus("second").design.offset_us == -9.95
+    assert schema.effective_stimulus("second").duration_s == 0.25
+    schema.offset_us = 10
+    assert all(
+        schema.effective_stimulus(name).design.offset_us == 10
+        for name in schema.patterns
+    )
+
+
+def test_storage_matches_slm_convention_and_separates_common_scope(tmp_path):
+    schema = RasterSchema(
+        mouse_id="MOUSE_A", scan_config=RasterSimulation().execute("capture")
+    )
+    mouse_path = raster_schema_path(tmp_path, schema.mouse_id, schema.name)
+    assert mouse_path == tmp_path / "MOUSE_A" / schema.name / "schema.yaml"
+    save_raster_schema(mouse_path, schema)
+    design, duration, _ = resolve_raster_request(
+        dict(schema_name=schema.name, mouse_id="MOUSE_A"), tmp_path
+    )
+    assert duration == 1
+    with pytest.raises(FileNotFoundError):
+        resolve_raster_request(
+            dict(schema_name=schema.name, mouse_id="MOUSE_B"), tmp_path
+        )
+    schema.common_schema = True
+    common_path = raster_schema_path(tmp_path, "", schema.name, True)
+    save_raster_schema(common_path, schema)
+    for mouse in ("MOUSE_A", "MOUSE_B"):
+        _, duration, identity = resolve_raster_request(
+            dict(schema_name=schema.name, mouse_id=mouse, common_schema=True), tmp_path
+        )
+        assert duration == 1 and identity["common_schema"]
+
+
+def test_same_root_cannot_overwrite_slm_schema(tmp_path):
+    target = tmp_path / "TEST" / "SLM" / "schema.yaml"
+    target.parent.mkdir(parents=True)
+    original = "version: 1\npatterns: {}\nsequences: {}\n"
+    target.write_text(original)
+    with pytest.raises(ValueError, match="overwrite"):
+        save_raster_schema(target, RasterSchema(name="SLM"))
+    assert target.read_text() == original
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("configFile", "other.cfg"),
+        ("configFileHash", "edited"),
+        ("scanZoomFactor", 2),
+        ("scanRotation", 90),
+        ("scanAngleShiftFast", 1),
+        ("planeZOffsets", [0, 20, 40]),
+        ("framesPerVolume", 6),
+        ("bidirectional", False),
+        ("pixelsPerLine", 256),
+    ],
+)
+def test_mismatched_scan_rejected_before_prep_and_arm(field, value):
+    sim = RasterSimulation()
+    scan = sim.execute("capture")
+    altered = deepcopy(scan)
+    altered[field] = value
+    with pytest.raises(ValueError, match="mismatch"):
+        validate_scan_binding(scan, altered)
+    schema = RasterSchema(scan_config=scan)
+    sim.execute("prep", schema.effective_stimulus().design)
+    sim.scan_config = altered
+    with pytest.raises(ValueError, match="mismatch"):
+        sim.execute("arm")
+    assert not sim.state["armed"]
+
+
+def test_measured_scanner_frequency_changes_do_not_break_config_binding():
+    scan = RasterSimulation().execute("capture")
+    current = deepcopy(scan)
+    current["scannerFrequencyHz"] = 7917.1
+    current["framePeriodS"] = 0.0334
+    validate_scan_binding(scan, current)
+
+
+def test_unbound_schema_saves_as_draft_but_cannot_run(tmp_path):
+    schema = RasterSchema()
+    path = raster_schema_path(tmp_path, "TEST", schema.name)
+    save_raster_schema(path, schema)
+    with pytest.raises(ValueError, match="Capture"):
+        resolve_raster_request(dict(schema_name=schema.name, mouse_id="TEST"), tmp_path)

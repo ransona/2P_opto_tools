@@ -17,17 +17,8 @@ switch action
         current=c.status();
         assert(~current.armed,'Stimulation is already armed/running; stop it before replacing it.');
         timing=capturePhotoStimVolumeTiming(hSI);
-        if isfield(options,'scanBasis') && ~isempty(fieldnames(options.scanBasis))
-            basis=options.scanBasis;
-            fields={'pixelsPerLine','linesPerFrame','framesPerVolume','framePeriodS', ...
-                'linePeriodS','fillFractionSpatial','bidirectional','reverseLineRead', ...
-                'triggerHoldOff','resonantTimebaseTicksPerPeriod','scannerFrequencyHz','linePhase'};
-            for k=1:numel(fields)
-                name=fields{k};
-                assert(isfield(basis,name) && isequal(basis.(name),timing.(name)), ...
-                    'Scan configuration changed (%s); capture it again and review the pattern.',name);
-            end
-        end
+        assert(isfield(options,'scanBasis'),'Raster schema has no associated scan configuration.');
+        validateRasterScanBinding(options.scanBasis,timing);
         if strcmp(options.pattern,'custom')
             assert(isprop(c,'customMask'), ...
                 'Existing raster controller predates custom masks. Restart MATLAB using this configuration.');
@@ -51,6 +42,7 @@ switch action
         options.stimDurationS=durationS;
         options.sampleClockMode='resonanttimebase';
         c.prep(options);
+        assignin('base','optoRasterPreparedScanBasis',options.scanBasis);
         if strcmp(action,'stimulate')
             try
                 c.arm();
@@ -60,6 +52,9 @@ switch action
             end
         end
     case 'arm'
+        assert(evalin('base','exist(''optoRasterPreparedScanBasis'',''var'')')==1, ...
+            'PREP a raster schema before ARM.');
+        validateRasterScanBinding(evalin('base','optoRasterPreparedScanBasis'),capturePhotoStimVolumeTiming(hSI));
         c.arm();
     case 'reset'
         c.resetVolumeCounter();
@@ -70,6 +65,9 @@ switch action
     case {'imaging','stimulation'}
         c.setOutputMode(action);
     case 'trigger'
+        assert(evalin('base','exist(''optoRasterPreparedScanBasis'',''var'')')==1, ...
+            'PREP a raster schema before Trigger.');
+        validateRasterScanBinding(evalin('base','optoRasterPreparedScanBasis'),capturePhotoStimVolumeTiming(hSI));
         c.simulateTrigger();
     case 'status'
         % No state changes.

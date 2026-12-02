@@ -3,13 +3,16 @@ Code related to optogenetics and holography experiments.
 
 ## Raster stimulation (ScanImage 5.7 / MATLAB R2019b)
 
-The **Stimulation Schema → Raster schema** designer captures live scan geometry, edits checkerboard,
-stripe, central-strip or per-plane rectangular masks, and saves named designs
-beside the machine's launch scripts. Standalone YAML files use `schema_type: raster_stim`.
-The separate bvGUI `opto_raster` feature requests a schema, pattern, duration and
-external-trigger setting. Legacy raw UDP strings still use their **second number
-as seconds**. See [raster setup and protocol](docs/RASTER_STIMULATION.md)
-for the supplied R2019b configuration, launch instructions and validation limits.
+The separate **Raster Schema** tab supports mouse-specific or common schemas,
+multiple patterns with individual durations, left/right pattern navigation,
+and vertically stacked masks for all planes. Schema-level timing and MATLAB
+scan-config binding are checked before playback. Raster storage uses the same
+`<root>/<mouse ID>/<schema name>/schema.yaml` convention as SLM; common schemas
+use `common` instead of a mouse ID. bvGUI's separate `opto_raster` feature selects
+the scope and pattern; duration comes from the saved pattern.
+
+The original SLM Stimulation Schema tab and its controls retain their original
+layout and tab indexes. See [raster setup and protocol](docs/RASTER_STIMULATION.md).
 
 ## Experiment workflow
 
