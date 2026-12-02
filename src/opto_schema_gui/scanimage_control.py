@@ -1267,7 +1267,10 @@ class ScanImageControlWidget(QWidget):
                     )
                 if any(line.endswith("true") for line in raster_lines if line.startswith("RASTER_CAL_DONE ")):
                     with runtime.lock:
-                        runtime.session.eval("hSI.stopGrab;", timeout_s=runtime.path_config.command_timeout_s)
+                        runtime.session.eval(
+                            f"if {runtime.path_config.hsi_variable}.active; {runtime.path_config.hsi_variable}.abort(); end;",
+                            timeout_s=runtime.path_config.command_timeout_s,
+                        )
                     stop_requested = True
             if state == "idle":
                 break
