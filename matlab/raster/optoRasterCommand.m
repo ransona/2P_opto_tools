@@ -19,6 +19,17 @@ switch action
         timing=capturePhotoStimVolumeTiming(hSI);
         assert(isfield(options,'scanBasis'),'Raster schema has no associated scan configuration.');
         validateRasterScanBinding(options.scanBasis,timing);
+        % ScanImage's automatic line-alignment correction is expressed by
+        % hScan2D.linePhase (seconds).  The schema offset is an additional
+        % user timing adjustment, so apply both corrections to the waveform
+        % start rather than silently ignoring the live ScanImage phase.
+        scanPhaseCorrectionS=0;
+        if isfield(timing,'linePhase') && isnumeric(timing.linePhase) && ...
+                isscalar(timing.linePhase) && isfinite(timing.linePhase)
+            scanPhaseCorrectionS=double(timing.linePhase);
+        end
+        options.frameStartOffsetS=options.frameStartOffsetS+scanPhaseCorrectionS;
+        options.scanPhaseCorrectionS=scanPhaseCorrectionS;
         if strcmp(options.pattern,'custom')
             assert(isprop(c,'customMask'), ...
                 'Existing raster controller predates custom masks. Restart MATLAB using this configuration.');
