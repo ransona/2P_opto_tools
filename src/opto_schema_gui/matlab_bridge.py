@@ -2527,14 +2527,18 @@ def build_raw_vdaq_do_test_status_command() -> str:
 
 def build_experiment_context(path_config: PathConfig, exp_id: str) -> ExperimentContext:
     animal_id = exp_id[14:] if len(exp_id) >= 15 else ""
-    exp_dir = ntpath.join(path_config.local_data_root, animal_id, exp_id, path_config.acquisition_folder)
+    # The acquisition folder is optional.  Some ScanImage paths (including
+    # Raster on this rig) save directly in the experiment directory rather
+    # than adding a path-name suffix such as ``Raster``.
+    path_parts = [path_config.local_data_root, animal_id, exp_id]
+    if path_config.acquisition_folder.strip():
+        path_parts.append(path_config.acquisition_folder.strip())
+    exp_dir = ntpath.join(*path_parts)
     if path_config.remote_data_root:
-        exp_dir_remote = ntpath.join(
-            path_config.remote_data_root,
-            animal_id,
-            exp_id,
-            path_config.acquisition_folder,
-        )
+        remote_parts = [path_config.remote_data_root, animal_id, exp_id]
+        if path_config.acquisition_folder.strip():
+            remote_parts.append(path_config.acquisition_folder.strip())
+        exp_dir_remote = ntpath.join(*remote_parts)
     else:
         exp_dir_remote = ""
     return ExperimentContext(
