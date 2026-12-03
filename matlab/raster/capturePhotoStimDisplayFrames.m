@@ -1,7 +1,7 @@
 function frames = capturePhotoStimDisplayFrames(hSI,allowLiveFallback)
 %CAPTUREPHOTOSTIMDISPLAYFRAMES Copy ScanImage's completed acquisition frames.
 if nargin < 2, allowLiveFallback = false; end
-frames = struct('zIndex',{},'zValue',{},'frameNumber',{},'imageData',{});
+frames = struct('zIndex',{},'zValue',{},'frameNumber',{},'imageData',{},'channels',{});
 % ScanImage copies the completed per-plane display result here during a hard
 % acquisition abort. Unlike rollingStripeDataBuffer, this is not being
 % modified stripe-by-stripe while we read it.
@@ -26,6 +26,7 @@ for z = 1:numel(buffer)
     frames(end+1).zIndex = z; %#ok<AGROW>
     if numel(zValues) >= z, frames(end).zValue = zValues(z); else, frames(end).zValue = NaN; end
     frames(end).frameNumber = roi.frameNumberAcq;
+    frames(end).channels = roi.channels;
     frames(end).imageData = cell(size(roi.imageData));
     for ch = 1:numel(roi.imageData)
         if isempty(roi.imageData{ch}) || isempty(roi.imageData{ch}{1}), continue; end

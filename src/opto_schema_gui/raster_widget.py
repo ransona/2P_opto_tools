@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import configparser
 from copy import deepcopy
 from pathlib import Path
 
@@ -277,6 +278,17 @@ class RasterWidget(QWidget):
         self.guard = self.decimal(0, 1000, 10, 3)
         self.brush_size = self.integer(1, 200, 20)
         self.capture_frames_button = QPushButton("Load rolling-average frames from MATLAB")
+        self.background_channel = QComboBox()
+        for channel in range(1, 5):
+            self.background_channel.addItem(f"Channel {channel}", channel)
+        preferences = configparser.ConfigParser()
+        preferences.read(self.control.repo_root / "config.ini", encoding="utf-8")
+        try:
+            channel = preferences.getint("raster", "background_channel", fallback=1)
+        except ValueError:
+            channel = 1
+        self.background_channel.setCurrentIndex(max(0, self.background_channel.findData(channel)))
+        self.background_channel.currentIndexChanged.connect(self._background_channel_changed)
         self.capture_frames_button.clicked.connect(self.capture_reference_frames)
         self.capture_frames_button.setEnabled(False)
         self.external = QLineEdit()
@@ -297,6 +309,7 @@ class RasterWidget(QWidget):
             ("Draw into plane", self.plane),
             ("End guard (ms)", self.guard),
             ("Brush size (pixels)", self.brush_size),
+            ("Background channel", self.background_channel),
             ("", self.external_enabled),
             ("Trigger mode", self.trigger_mode),
             ("External arm terminal", self.external),
@@ -568,18 +581,32 @@ class RasterWidget(QWidget):
         path = self.path.currentText()
         if not path or self.pattern_key() != "hand_drawn":
             return
-        self.status.setPlainText("Loading rolling-average frames from MATLAB…")
+        channel = int(self.background_channel.currentData())
+        self.status.setPlainText(f"Loading channel {channel} rolling-average frames from MATLAB…")
         self.capture_frames_button.setEnabled(False)
 
         def execute(name):
             try:
-                frames = self.control.capture_raster_display_frames(name)
+                frames = self.control.capture_raster_display_frames(name, channel=channel)
                 self.control.raster_frames_ready.emit(name, frames)
             except Exception as exc:
                 self.control.raster_frames_ready.emit(name, {"error": str(exc)})
                 raise
 
         self.control._spawn_action(path, "capture rolling-average frames", execute)
+
+    def _background_channel_changed(self, *_):
+        preferences = configparser.ConfigParser()
+        path = self.control.repo_root / "config.ini"
+        preferences.read(path, encoding="utf-8")
+        if not preferences.has_section("raster"):
+            preferences.add_section("raster")
+        preferences.set("raster", "background_channel", str(self.background_channel.currentData()))
+        with path.open("w", encoding="utf-8") as stream:
+            preferences.write(stream)
+        self._reference_frames = {}
+        self.preview()
+        self.capture_reference_frames()
 
     def pattern_key(self):
         return str(self.pattern.currentData() or self.pattern.currentText())

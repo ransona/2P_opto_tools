@@ -1133,8 +1133,10 @@ class ScanImageControlWidget(QWidget):
                 fields.append(f"{key}={value}")
         return " ".join(fields) or "status=ready"
 
-    def capture_raster_display_frames(self, path_name):
-        """Copy one rolling-average channel-1 frame per plane from MATLAB."""
+    def capture_raster_display_frames(self, path_name, channel=1):
+        """Copy rolling-average frames using the actual ScanImage channel ID."""
+        if isinstance(channel, bool) or channel not in (1, 2, 3, 4):
+            raise ValueError("Select a background channel from 1 to 4")
         runtime = self._ensure_session(path_name)
         if runtime.session.simulated:
             scan = runtime.raster_simulation.scan_config
@@ -1151,8 +1153,10 @@ class ScanImageControlWidget(QWidget):
             command = (
                 f"frames=capturePhotoStimDisplayFrames({hsi},true); stack=[]; "
                 "for k=1:numel(frames), "
-                "if ~isempty(frames(k).imageData) && ~isempty(frames(k).imageData{1}), "
-                "img=single(frames(k).imageData{1}); "
+                f"ch=find(frames(k).channels=={int(channel)},1); "
+                f"assert(~isempty(ch),'Background channel {int(channel)} is unavailable in the display buffer; enable it in ScanImage.'); "
+                "if ~isempty(frames(k).imageData) && ~isempty(frames(k).imageData{ch}), "
+                "img=single(frames(k).imageData{ch}); "
                 "if isempty(stack), stack=zeros(size(img,1),size(img,2),numel(frames),'single'); end; "
                 "stack(:,:,k)=img; end; end; "
                 f"save({target},'stack','-v7'); disp('RASTER_FRAMES_SAVED');"
