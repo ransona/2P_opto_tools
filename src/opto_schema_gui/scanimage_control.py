@@ -65,7 +65,12 @@ from .legacy_matlab_codec import build_ready_message, extract_legacy_command
 from .io import load_schema
 from .raster import RasterDesign, RasterLibrary, opto_duration, raster_command, raster_result
 from .raster_simulation import RasterSimulation
-from .raster_protocol import load_raster_trigger_settings, resolve_raster_request
+from .raster_protocol import (
+    load_raster_calibration_offsets,
+    load_raster_trigger_settings,
+    resolve_raster_request,
+    save_raster_calibration_offsets,
+)
 from .matlab_bridge import (
     ExperimentContext,
     MachineConfig,
@@ -1079,6 +1084,7 @@ class ScanImageControlWidget(QWidget):
                 result = runtime.raster_simulation.execute(action, design, duration,
                                                             acquiring=runtime.status == "acquiring")
             else:
+                self._sync_raster_calibration_offsets(runtime)
                 result = raster_result(runtime.session.eval(
                     raster_command(action, design, duration),
                     timeout_s=runtime.path_config.command_timeout_s))
@@ -1087,6 +1093,24 @@ class ScanImageControlWidget(QWidget):
                 f"[{path_name}] raster {action}: {self._compact_raster_status(result)}"
             )
             return result
+
+    def _sync_raster_calibration_offsets(self, runtime) -> None:
+        """Make persisted GUI calibration available to the MATLAB raster command."""
+        offsets = load_raster_calibration_offsets(self.repo_root)
+        # Preserve a valid map that may already be present in this MATLAB
+        # session when upgrading to the persistent config format. A restart
+        # naturally has no such map, and a later calibration will populate it.
+        if not offsets:
+            return
+        assignments = []
+        for key, value in sorted(offsets.items()):
+            if not key.startswith("z_"):
+                continue
+            assignments.append(
+                f"cal.{key}=struct('offsetDeltaS',{value:.17g},'lineDeltaS',0,'frameDeltaS',0);"
+            )
+        command = "cal=struct(); " + " ".join(assignments) + " assignin('base','optoRasterCalibrationByZoom',cal);"
+        runtime.session.eval(command, timeout_s=runtime.path_config.command_timeout_s)
 
     @staticmethod
     def _compact_raster_status(result: object) -> str:
@@ -1183,7 +1207,8 @@ class ScanImageControlWidget(QWidget):
                     f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'grab'),"
                     "'Start the calibration Grab before preparing the strip'); "
                     "assert(~photoStimVolumeController.armed,'Stop the previous stimulation first'); "
-                    "rasterPhaseCorrectedClock('enable');",
+                    "calClockState=rasterPhaseCorrectedClock('status'); "
+                    "if ~calClockState.enabled, rasterPhaseCorrectedClock('enable'); end;",
                     timeout_s=runtime.path_config.command_timeout_s)
         scan = runtime.raster_simulation.scan_config if runtime.session.simulated else {}
         if not scan:
@@ -1269,6 +1294,14 @@ class ScanImageControlWidget(QWidget):
         if store:
             with runtime.lock:
                 runtime.session.eval(command, timeout_s=max(runtime.path_config.command_timeout_s, 120))
+            offsets = load_raster_calibration_offsets(self.repo_root)
+            key = f"z_{zoom:.6g}".replace(".", "_")
+            offsets[key] = float(offsets.get(key, 0.0)) + float(fit["offsetDeltaS"])
+            save_raster_calibration_offsets(self.repo_root, offsets)
+            self.signals.log_message.emit(
+                f"[{path_name}] saved Raster zoom offset: zoom={zoom:g}, "
+                f"offset={offsets[key] * 1e6:+.3f} µs"
+            )
         result = {
             "stage": "fit", "fit": fit, "timing": {key: value for key, value in timing.items() if key != "calibrationScan"},
             "tif_path": tif_path, "first_page": first_page, "last_page": last_page,
@@ -1449,7 +1482,8 @@ class ScanImageControlWidget(QWidget):
             lines = runtime.session.eval(command, timeout_s=runtime.path_config.command_timeout_s)
             # queue_grab confirms startGrab returned AND fresh hardware volume
             # edges before allowing phase measurement / stimulation PREP.
-            grab_lines = runtime.session.queue_grab()
+            grab_lines = runtime.session.queue_grab(
+                status_callback=lambda message: self._emit_lines(path_name, [message]))
         self.raster_calibration_ready.emit(path_name, {"stage": "grab_started", "lines": lines + grab_lines, "output_dir": output_dir, "stem": stem, "channels": channel_values})
 
     @staticmethod
@@ -1672,6 +1706,7 @@ class ScanImageControlWidget(QWidget):
         layout.addWidget(text)
         buttons = QDialogButtonBox()
         calibrate = buttons.addButton("Calibrate center-strip timing…", QDialogButtonBox.ButtonRole.ActionRole)
+        plot_offsets = buttons.addButton("Plot saved zoom offsets…", QDialogButtonBox.ButtonRole.ActionRole)
         save = buttons.addButton("Save settings", QDialogButtonBox.ButtonRole.AcceptRole)
         close = buttons.addButton(QDialogButtonBox.StandardButton.Close)
         save.clicked.connect(
@@ -1681,11 +1716,56 @@ class ScanImageControlWidget(QWidget):
         )
         close.clicked.connect(dialog.reject)
         calibrate.clicked.connect(lambda: self._open_raster_calibration_dialog(path_name))
+        plot_offsets.clicked.connect(lambda: self._show_saved_raster_offsets(path_name))
         layout.addWidget(buttons)
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
         self._raster_daq_dialog = dialog
+
+    def _show_saved_raster_offsets(self, path_name: str) -> None:
+        offsets = load_raster_calibration_offsets(self.repo_root)
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Saved Raster zoom offsets — {path_name}")
+        dialog.resize(760, 520)
+        layout = QVBoxLayout(dialog)
+        if not offsets:
+            layout.addWidget(QLabel("No zoom-specific offsets are saved in config.ini yet."))
+        else:
+            rows = []
+            for key, value in offsets.items():
+                try:
+                    zoom = float(key[2:].replace("_", ".")) if key.startswith("z_") else float("nan")
+                except ValueError:
+                    zoom = float("nan")
+                rows.append((zoom, key, value))
+            rows.sort(key=lambda row: (not math.isfinite(row[0]), row[0], row[1]))
+            figure = Figure(figsize=(7.5, 5), layout="constrained")
+            canvas = FigureCanvasQTAgg(figure)
+            axis = figure.subplots()
+            valid = [(zoom, value) for zoom, _, value in rows if math.isfinite(zoom)]
+            if valid:
+                axis.plot([row[0] for row in valid], [row[1] * 1e6 for row in valid], "o-")
+                axis.set_xlabel("ScanImage zoom")
+                axis.set_ylabel("Frame offset correction (µs)")
+                axis.grid(True, alpha=0.3)
+                axis.set_title("Persisted Raster frame offsets by zoom")
+            else:
+                axis.text(0.5, 0.5, "Saved entries have unrecognized zoom keys", ha="center", va="center")
+                axis.set_axis_off()
+            canvas.draw_idle()
+            layout.addWidget(canvas, 1)
+            table = QPlainTextEdit()
+            table.setReadOnly(True)
+            table.setPlainText("\n".join(f"{key}: {value * 1e6:+.3f} µs" for _, key, value in rows))
+            layout.addWidget(table)
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        self._raster_offsets_dialog = dialog
 
     def _open_raster_calibration_dialog(self, path_name: str) -> None:
         dialog = QDialog(self)
@@ -5342,7 +5422,10 @@ class ScanImageControlWidget(QWidget):
                 timeout_s=runtime.path_config.command_timeout_s,
             )
             if runtime.path_config.workspace_transport == "udp":
-                lines.extend(runtime.session.queue_grab())
+                self._emit_lines(path_name, lines)
+                lines = []
+                runtime.session.queue_grab(
+                    status_callback=lambda message: self._emit_lines(path_name, [message]))
             runtime.last_context = context
             runtime.status = "acquiring"
             self.signals.path_status.emit(path_name, runtime.status)

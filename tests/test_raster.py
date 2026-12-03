@@ -165,8 +165,66 @@ def test_raster_grab_waits_for_return_and_volume_edge(tmp_path, monkeypatch):
             workspace_event_port=event.getsockname()[1], raster_enabled=True, command_timeout_s=1))
         snapshots = iter([[], ['GUI_GRAB {"returned":false,"state":"grab","count":0,"error":""}'],
                           ['GUI_GRAB {"returned":true,"state":"grab","count":1,"error":""}']])
-        monkeypatch.setattr(session, "eval", lambda *a: next(snapshots))
-        assert "aligned volume clock confirmed" in session.queue_grab()[0]
+        order = []
+        def evaluate(code, *args, **kwargs):
+            if 'GUI_GRAB_PHASE ' in code:
+                order.append('calibration')
+                return ['GUI_GRAB_PHASE '+json.dumps(verified_phase_packet())]
+            order.append('startup')
+            return next(snapshots)
+        monkeypatch.setattr(session, "eval", evaluate)
+        feedback = []
+        lines = session.queue_grab(status_callback=feedback.append)
+        assert "aligned volume clock confirmed" in lines[0]
+        assert order == ['startup', 'startup', 'startup', 'calibration']
+        assert 'CLOCK PHASE' in lines[1] and 'PLAYBACK START' in lines[2]
+        assert 'READY allowed' in feedback[-1]
         payload = event.recvfrom(65535)[0].decode()
         assert payload.count("hSI.startGrab") == 1
         assert "optoGuiGrabStartReturned=true" in payload
+
+
+def verified_phase_packet():
+    return dict(state='grab', ready=True, enabled=True, result=dict(
+        rawPhaseS=560e-9,targetS=750e-9,correctedPhaseS=750e-9,errorS=0,
+        delayS=140e-9,edge='DAQmx_Val_Rising',startGateDelayS=500e-9,
+        startMarginMedianS=510e-9,startMarginMinS=480e-9,startMarginMaxS=550e-9,
+        startClockAdvanceTicks=1))
+
+
+@pytest.mark.parametrize('bad', ['ended', 'unverified', 'missing', 'phase_error', 'short_margin'])
+def test_grab_calibration_rejects_bad_results(monkeypatch, bad):
+    packet = verified_phase_packet()
+    if bad == 'ended': packet['state'] = 'idle'
+    if bad == 'unverified': packet['ready'] = False
+    if bad == 'missing': del packet['result']['startGateDelayS']
+    if bad == 'phase_error': packet['result']['errorS'] = 100e-9
+    if bad == 'short_margin': packet['result']['startMarginMinS'] = 20e-9
+    session = UdpWorkspace(SimpleNamespace(command_timeout_s=60))
+    monkeypatch.setattr(session, 'eval', lambda *args, **kwargs:
+                        ['GUI_GRAB_PHASE '+json.dumps(packet)])
+    feedback = []
+    with pytest.raises(MatlabSessionError):
+        session._calibrate_grab_clock(feedback.append)
+    assert not any('CLOCK PHASE:' in line for line in feedback)
+
+
+def test_grab_calibration_failure_never_reports_ready(tmp_path, monkeypatch):
+    token_file=tmp_path/'token'
+    token_file.write_text('test-token')
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as event:
+        event.bind(('127.0.0.1',0))
+        session=UdpWorkspace(SimpleNamespace(workspace_token_file=str(token_file),
+            workspace_event_port=event.getsockname()[1],raster_enabled=True,command_timeout_s=1))
+        def evaluate(code,*args,**kwargs):
+            if 'GUI_GRAB_PHASE ' in code:
+                raise MatlabSessionError('Clock verification failed')
+            if 'GUI_GRAB ' in code:
+                return ['GUI_GRAB {"returned":true,"state":"grab","count":1,"error":""}']
+            return []
+        monkeypatch.setattr(session,'eval',evaluate)
+        feedback=[]
+        with pytest.raises(MatlabSessionError,match='READY withheld'):
+            session.queue_grab(status_callback=feedback.append)
+        assert 'READY withheld' in feedback[-1]
+        assert not any('READY allowed' in line for line in feedback)

@@ -50,10 +50,23 @@ The calibration workflow uses the same compensated path. Illumination before
 the physical first output sample cannot be recovered; those initial ticks are
 effectively clipped for patterns that begin high immediately.
 
-Enable the optional per-Grab correction in MATLAB with
+For raster-enabled paths, OptoGUI/bvGUI acquisition startup now enables the
+correction automatically. It resets the volume counter while idle, starts Grab
+through UDPWithEvents, waits for a fresh hardware volume edge and for
+`startGrab` to return, then runs both electrical calibrations before allowing
+the acquisition READY reply. Debug feedback announces calibration and reports
+the raw/corrected clock phase, residual and programmed clock delay, followed
+by the playback-start delay, measured margin range and whole-tick buffer
+advance. Failed verification withholds READY. Keep stimulation unarmed during
+startup and allow enough acquisition duration and command timeout for the
+multi-volume measurements. This step does not PREP/ARM stimulation or perform
+optical calibration.
+
+For manually started Grabs, enable correction in MATLAB with
 `rasterPhaseCorrectedClock('enable')`. Start Grab, wait for real volume counts,
-then use the normal Raster PREP/ARM or PAT controls. The first PREP of each Grab
-measures and corrects clock phase automatically before preparing playback.
+then use the normal Raster PREP/ARM or PAT controls. If startup calibration has
+not already completed, the first PREP measures and corrects clock phase and
+playback-start margin before preparing playback.
 It requires PREP during Grab; pre-Grab PREP is rejected while this option is
 enabled. Subsequent PREPs reuse that Grab's verified phase. Acquisition-state
 changes invalidate the calibration. Stop stimulation before calling
@@ -80,6 +93,11 @@ electrical target. Short-term electrical jitter remains; correction removes
 the measured between-Grab offset. Failed calibration blocks PREP instead of
 silently using an unverified clock. A calibrated source persists across
 stimulation STOP but must not be changed while playback is armed.
+
+The fitted spatial frame offset is persisted separately for each ScanImage zoom
+in `[raster] zoom_offsets_json` in the active root `config.ini`. Hardware raster
+PREP reloads these offsets into MATLAB before building the waveform. The Raster
+DAQ Config dialog includes a plot of the saved offset versus zoom.
 
 `scripts/verify_corrected_grab_phase.py` repeats Grabs, prepares all-low DO
 records using the corrected clock, verifies completion and independent ctr3

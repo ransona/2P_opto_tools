@@ -9,6 +9,13 @@ from opto_schema_gui.raster_schema import (
     load_raster_schema,
     save_raster_schema,
 )
+from opto_schema_gui.raster_protocol import load_raster_calibration_offsets, save_raster_calibration_offsets
+
+
+def test_zoom_calibration_offsets_round_trip(tmp_path):
+    (tmp_path / "config.ini").write_text("[raster]\nexternal_trigger = false\n", encoding="utf-8")
+    save_raster_calibration_offsets(tmp_path, {"z_4": -2.5e-6, "z_6_5": 1.25e-6})
+    assert load_raster_calibration_offsets(tmp_path) == {"z_4": -2.5e-6, "z_6_5": 1.25e-6}
 from opto_schema_gui.raster_simulation import RasterSimulation
 from opto_schema_gui.raster_protocol import resolve_raster_request
 from opto_schema_gui.raster_schema import raster_schema_path, validate_scan_binding

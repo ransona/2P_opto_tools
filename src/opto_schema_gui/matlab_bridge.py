@@ -234,12 +234,14 @@ class MatlabSession:
             raise MatlabSessionError("Restart requires an attached UDP workspace")
         return self._udp_workspace.exit_and_wait(timeout_s)
 
-    def queue_grab(self, allow_armed_raster: bool = False) -> list[str]:
+    def queue_grab(self, allow_armed_raster: bool = False, status_callback=None) -> list[str]:
         if self.simulated:
+            if status_callback is not None:
+                status_callback("Simulated Grab startup; hardware phase/start-margin calibration skipped")
             return ["Simulated Grab requested through event listener"]
         if self._udp_workspace is None:
             raise MatlabSessionError("Event Grab requires the UDP workspace transport")
-        return self._udp_workspace.queue_grab(allow_armed_raster=allow_armed_raster)
+        return self._udp_workspace.queue_grab(allow_armed_raster=allow_armed_raster, status_callback=status_callback)
 
     def _eval_via_engine(self, command: str, timeout_s: float) -> list[str]:
         assert self.engine is not None

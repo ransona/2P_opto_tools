@@ -157,8 +157,22 @@ was one tick. Those are measured results, not universal constants. Do not hard
 code them in place of measurement. A failed clock/margin/count verification
 blocks PREP before playback can be armed.
 
-Acquisition-state changes invalidate calibration via a listener. The next PREP
-during Grab recalibrates; subsequent normal PATs in the same Grab reuse it.
+Acquisition-state changes invalidate calibration via a listener. For
+raster-enabled OptoGUI/bvGUI acquisition startup, `UdpWorkspace.queue_grab`
+enables correction, resets the divider while idle, starts Grab using
+UDPWithEvents and waits for startGrab to return and a fresh hardware volume
+count. It then runs `calibrateRasterClockPhase()` before returning acquisition
+success. The bvGUI READY reply waits for this completion. Debug feedback
+announces both calibrations and reports raw/target/corrected phase, residual,
+clock delay and edge, then start-gate delay, measured margin range and integer
+buffer advance. Verification failure withholds READY. Startup requires an
+unarmed controller, enough acquisition volumes and a sufficient command
+timeout; it does not stimulate or perform optical alignment.
+
+For manually started Grabs, the next PREP during Grab remains a fallback that
+calibrates when needed; subsequent normal PATs in the same Grab reuse the
+verified values. The strip-calibration workflow preserves the startup result
+instead of enabling the clock again and invalidating it.
 Do not stop/reconfigure the corrected clock while DO is armed. The correction
 helpers enforce that constraint. Phase calibration is not a motor/laser command
 and does not require optical illumination, but it does require real scanner
@@ -207,9 +221,11 @@ The waveform's actual timing snapshot is retained with the fit. Zoom-range
 confirmation starts a new Grab and independently restores the same electrical
 target before playing the confirmation strip.
 
-The fitted spatial offset is stored in MATLAB's zoom-indexed calibration map.
-It is separate from electrical phase and does not automatically persist through
-MATLAB restart. The chosen 750 ns target is an electrical convention, not a
+The fitted spatial offset is stored in MATLAB's zoom-indexed calibration map and
+persisted by the GUI in `[raster] zoom_offsets_json` in the active root
+`config.ini`. Every hardware raster PREP reloads that map before calling the
+MATLAB waveform command, so the corrections survive MATLAB/GUI restarts. The
+offset is separate from electrical phase. The chosen 750 ns target is an electrical convention, not a
 guarantee of optical centering. The older -9.95 us value is historical bench
 calibration, not a universal value for every zoom/configuration. Always assess
 alternating directions separately; pooled centroids can hide opposite shifts.

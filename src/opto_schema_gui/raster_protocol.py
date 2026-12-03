@@ -1,9 +1,48 @@
 """Resolve raster schemas using the existing SLM root/mouse/name convention."""
 
 import configparser
+import json
+import math
 from pathlib import Path
 
 from .raster_schema import load_raster_schema, raster_schema_path
+
+
+def load_raster_calibration_offsets(root):
+    """Load persisted frame-offset corrections, keyed by ScanImage zoom."""
+    config = configparser.ConfigParser()
+    config.read(Path(root) / "config.ini", encoding="utf-8")
+    if not config.has_section("raster"):
+        return {}
+    raw = config["raster"].get("zoom_offsets_json", fallback="{}").strip()
+    if not raw:
+        return {}
+    try:
+        values = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("[raster] zoom_offsets_json is not valid JSON") from exc
+    if not isinstance(values, dict):
+        raise ValueError("[raster] zoom_offsets_json must be a JSON object")
+    result = {}
+    for key, value in values.items():
+        if not isinstance(key, str) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError("[raster] zoom_offsets_json contains an invalid offset")
+        result[key] = float(value)
+    return result
+
+
+def save_raster_calibration_offsets(root, offsets):
+    """Persist zoom frame offsets in the GUI's root config.ini."""
+    clean = {str(key): float(value) for key, value in offsets.items()
+             if isinstance(value, (int, float)) and math.isfinite(value)}
+    config_path = Path(root) / "config.ini"
+    config = configparser.ConfigParser()
+    config.read(config_path, encoding="utf-8")
+    if not config.has_section("raster"):
+        config.add_section("raster")
+    config.set("raster", "zoom_offsets_json", json.dumps(clean, sort_keys=True, separators=(",", ":")))
+    with config_path.open("w", encoding="utf-8") as handle:
+        config.write(handle)
 
 
 def load_raster_trigger_settings(root):

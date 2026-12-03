@@ -128,5 +128,5 @@ def test_calibration_starts_unarmed_through_event_grab():
         raster_calibration_ready=SimpleNamespace(emit=lambda *args: None))
     ScanImageControlWidget._start_raster_calibration_grab(worker, 'Raster', 'test', 'calibration', '1')
     assert [x[0] for x in calls] == ['configure', 'event_grab']
-    assert calls[-1][1] == {}
+    assert callable(calls[-1][1]['status_callback'])
     assert 'requestedVolumes' not in calls[0][1]

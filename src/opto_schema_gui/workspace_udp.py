@@ -20,27 +20,28 @@ class UdpWorkspace:
         self.config = config
         self.process = None
 
-    def queue_grab(self, allow_armed_raster: bool = False):
+    def queue_grab(self, allow_armed_raster: bool = False, status_callback=None):
         token = Path(self.config.workspace_token_file).read_text().strip()
         raster = getattr(self.config, "raster_enabled", False)
+        def feedback(message):
+            if status_callback is not None:
+                status_callback(message)
         if raster:
-            self.eval("optoGuiGrabStartReturned=false; optoGuiRasterCounterReset=false;")
-            # A previous Grab can leave the persistent raster volume divider
-            # aligned to an old frame. Reset it immediately before starting a
-            # new Grab when the controller already exists. Do not construct a
-            # controller here: ordinary imaging Grabs must remain independent
-            # of Raster stimulation.
             if allow_armed_raster:
-                command = "NOWAIT hSI.startGrab; optoGuiGrabStartReturned=true;"
-            else:
-                command = (
-                "NOWAIT if exist('photoStimVolumeController','var') && "
-                "~isempty(photoStimVolumeController) && "
-                "isvalid(photoStimVolumeController), "
-                "assert(~photoStimVolumeController.armed, "
-                "'Stop raster stimulation before starting a new Grab.'); "
+                raise MatlabSessionError("Phase-calibrated Grab must start unarmed; PREP/ARM after Grab startup")
+            self.eval("assert(strcmpi(hSI.acqState,'idle'),'Stop acquisition before starting Grab'); "
+                "global photoStimVolumeController; "
+                "if isempty(photoStimVolumeController) || ~isvalid(photoStimVolumeController), "
+                "photoStimVolumeController=PhotoStimVolumeController(hSI); end; "
+                "assert(~photoStimVolumeController.armed,'Stop raster stimulation before Grab'); "
+                "photoStimVolumeController.stop(); "
+                "rasterPhaseCorrectedClock('enable'); "
+                "optoGuiGrabStartReturned=false; optoGuiRasterCounterReset=false;")
+            feedback("Raster Grab startup: resetting volume counter, starting acquisition, waiting for fresh volume edges")
+            command = (
+                "NOWAIT global photoStimVolumeController; "
                 "photoStimVolumeController.resetVolumeCounter(); "
-                "optoGuiRasterCounterReset=true; end; "
+                "optoGuiRasterCounterReset=true; "
                 "hSI.startGrab; optoGuiGrabStartReturned=true;"
                 )
         else:
@@ -75,12 +76,55 @@ class UdpWorkspace:
                         detail = "ScanImage Grab started; aligned volume clock confirmed"
                         if state.get("counterReset"):
                             detail += "; raster volume counter reset"
-                        return [detail]
+                        feedback(detail)
+                        try:
+                            summaries = self._calibrate_grab_clock(feedback)
+                        except Exception as exc:
+                            feedback(f"Raster Grab startup FAILED: {exc}; READY withheld")
+                            raise MatlabSessionError(f"Raster electrical calibration failed; READY withheld: {exc}") from exc
+                        feedback("Raster Grab startup verified: clock phase and playback-start margin calibrated; READY allowed")
+                        return [detail, *summaries]
                     if state["returned"] and state["state"].lower() == "idle":
                         raise MatlabSessionError("Grab ended before an aligned volume clock was confirmed")
                 time.sleep(0.05)
             raise MatlabSessionError("Grab start/volume clock was not confirmed; acquisition command was not retried")
-        return ["Grab requested through the MATLAB event listener (sent once)"]
+        detail="Grab requested through the MATLAB event listener (sent once)"
+        feedback(detail)
+        return [detail]
+
+    def _calibrate_grab_clock(self, feedback):
+        feedback("Raster electrical calibration running: measuring clock-phase offset and playback-start margin before READY")
+        lines = self.eval(
+            "optoGrabPhaseResult=calibrateRasterClockPhase(); "
+            "optoGrabPhaseStatus=rasterPhaseCorrectedClock('status'); "
+            "disp(['GUI_GRAB_PHASE ' jsonencode(struct('result',optoGrabPhaseResult,"
+            "'state',hSI.acqState,'ready',optoGrabPhaseStatus.ready,'enabled',optoGrabPhaseStatus.enabled))]);",
+            timeout_s=self.config.command_timeout_s)
+        packet = next((json.loads(line[len('GUI_GRAB_PHASE '):])
+                       for line in lines if line.startswith('GUI_GRAB_PHASE ')), None)
+        if not packet or packet.get('state', '').lower() != 'grab' or not packet.get('ready') or not packet.get('enabled'):
+            raise MatlabSessionError("Grab ended or corrected clock was not verified")
+        result = packet.get('result', {})
+        import math
+        fields = ('rawPhaseS', 'targetS', 'correctedPhaseS', 'errorS', 'delayS',
+                  'startGateDelayS', 'startMarginMedianS', 'startMarginMinS',
+                  'startMarginMaxS', 'startClockAdvanceTicks')
+        if any(not isinstance(result.get(key), (int, float)) or not math.isfinite(result[key]) for key in fields):
+            raise MatlabSessionError("Calibration returned incomplete offset/margin results")
+        if abs(result['errorS']) > 20.001e-9 or result['startMarginMinS'] <= 200e-9:
+            raise MatlabSessionError("Calibration results exceed clock-phase/start-margin tolerance")
+        summaries = [
+            (f"Raster calibration 1/2 CLOCK PHASE: raw={result['rawPhaseS']*1e9:.0f} ns, "
+             f"target={result['targetS']*1e9:.0f} ns, corrected={result['correctedPhaseS']*1e9:.0f} ns, "
+             f"residual={result['errorS']*1e9:+.0f} ns, programmed delay={result['delayS']*1e9:.0f} ns, "
+             f"edge={result.get('edge','unknown')}"),
+            (f"Raster calibration 2/2 PLAYBACK START: programmed delay={result['startGateDelayS']*1e9:.0f} ns, "
+             f"measured margin={result['startMarginMedianS']*1e9:.0f} ns "
+             f"(min={result['startMarginMinS']*1e9:.0f}, max={result['startMarginMaxS']*1e9:.0f} ns), "
+             f"buffer advance={result['startClockAdvanceTicks']:.0f} ticks")]
+        for line in summaries:
+            feedback(line)
+        return summaries
 
     def exit_and_wait(self, timeout_s=20):
         lines = self.eval("assert(strcmpi(hSI.acqState,'idle'),'Stop acquisition before restarting MATLAB'); "
