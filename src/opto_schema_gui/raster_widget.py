@@ -62,6 +62,16 @@ def plane_mask(design, scan, plane):
     return mask
 
 
+def draw_mask_background(axes, frame):
+    """Display-only horizontal flip and robust contrast for mask reference frames."""
+    frame = np.asarray(frame)
+    finite = frame[np.isfinite(frame)]
+    low, high = np.percentile(finite, [1, 99]) if finite.size else (0.0, 1.0)
+    if high <= low:
+        high = low + 1.0
+    return axes.imshow(np.fliplr(frame), cmap="gray", origin="upper", vmin=low, vmax=high)
+
+
 class HandDrawDialog(QDialog):
     """Edit one plane's binary mask over an optional rolling-average frame."""
 
@@ -119,7 +129,7 @@ class HandDrawDialog(QDialog):
         self.axes.clear()
         self.axes.set_axis_off()
         if self.frame is not None and self.frame.shape == self.mask.shape:
-            self.axes.imshow(self.frame, cmap="gray", origin="upper")
+            draw_mask_background(self.axes, self.frame)
         else:
             self.axes.imshow(np.zeros_like(self.mask), cmap="gray", vmin=0, vmax=1, origin="upper")
         overlay = np.ma.masked_where(~self.mask, self.mask)
@@ -951,7 +961,7 @@ class RasterWidget(QWidget):
             axes.set_axis_off()
             frame = self._reference_frames.get(index)
             if self.pattern_key() == "hand_drawn" and frame is not None and frame.shape == mask.shape:
-                axes.imshow(frame, cmap="gray", origin="upper")
+                draw_mask_background(axes, frame)
                 axes.imshow(np.ma.masked_where(~mask, mask), cmap="autumn", alpha=0.55,
                             vmin=0, vmax=1, origin="upper")
             else:
