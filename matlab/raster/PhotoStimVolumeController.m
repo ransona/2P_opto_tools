@@ -63,10 +63,16 @@ classdef PhotoStimVolumeController < handle
         volumePulseTerminal = '/PXI1Slot4/PFI11'
         volumePulseRouteConnected = false
         lastError = ''
+        patternPowerIndices = []
+        patternPowerOriginal = []
+        acquisitionEndListeners = {}
     end
     methods
         function obj = PhotoStimVolumeController(hSI)
             obj.hSI = hSI;
+            obj.acquisitionEndListeners = { ...
+                addlistener(hSI.hUserFunctions,'acqAbort',@(~,~)obj.stop()), ...
+                addlistener(hSI.hUserFunctions,'acqDone',@(~,~)obj.stop())};
         end
         function s = setOutputMode(obj, mode)
             mode = lower(char(mode));
@@ -196,6 +202,12 @@ classdef PhotoStimVolumeController < handle
             obj.timing.counterOutput = obj.counterOutput;
             obj.timing.volumePulseRouteConnected = obj.volumePulseRouteConnected;
             obj.prepared = true;
+            try
+                obj.applyPatternPowers(options);
+            catch ME
+                obj.stopStimTasks();
+                rethrow(ME);
+            end
             obj.lastError = '';
             s = obj.status();
         end
@@ -450,11 +462,16 @@ classdef PhotoStimVolumeController < handle
             obj.hOutputTask=[];
             obj.outputTaskConfigured=false;
             obj.prepared=false; obj.armed=false;
+            obj.restorePatternPowers();
             if forceSafeLow && outputCouldStillBeHigh && ~obj.staticHigh
                 obj.forceOutputLow();
             end
         end
         function delete(obj)
+            for k=1:numel(obj.acquisitionEndListeners)
+                delete(obj.acquisitionEndListeners{k});
+            end
+            obj.acquisitionEndListeners={};
             obj.shutdown();
         end
         function [changed,s] = syncDividerIfIdle(obj)
@@ -481,6 +498,9 @@ classdef PhotoStimVolumeController < handle
                 'aomOpticalDelayS',obj.aomOpticalDelayS, ...
                 'lineBlockSize',obj.lineBlockSize,'everyNthVolume',obj.everyNthVolume, ...
                 'pattern',obj.pattern,'checkerSizePixels',obj.checkerSizePixels);
+            for k=obj.patternPowerIndices
+                options.(sprintf('laser%dPowerPct',k))=obj.hSI.hBeams.powers(k);
+            end
             % Release the persistent counter before PREP changes its divider.
             obj.stopVolumeCounter();
             s=obj.prep(options);
@@ -512,6 +532,37 @@ classdef PhotoStimVolumeController < handle
         end
     end
     methods (Access=private)
+        function applyPatternPowers(obj,options)
+            indices=[]; values=[];
+            for k=1:2
+                key=sprintf('laser%dPowerPct',k);
+                if isfield(options,key) && ~isempty(options.(key))
+                    value=options.(key);
+                    validateattributes(value,{'numeric'},{'scalar','finite','>=',0,'<=',100});
+                    indices(end+1)=k; %#ok<AGROW>
+                    values(end+1)=value; %#ok<AGROW>
+                end
+            end
+            % Do not even write the beam property when both fields are blank.
+            if isempty(indices), return; end
+            powers=obj.hSI.hBeams.powers;
+            assert(numel(powers)>=max(indices), ...
+                'Requested pattern laser is not configured in ScanImage hBeams.powers.');
+            obj.patternPowerIndices=indices;
+            obj.patternPowerOriginal=powers(indices);
+            powers(indices)=values;
+            obj.hSI.hBeams.powers=powers;
+        end
+        function restorePatternPowers(obj)
+            if isempty(obj.patternPowerIndices), return; end
+            powers=obj.hSI.hBeams.powers;
+            powers(obj.patternPowerIndices)=obj.patternPowerOriginal;
+            % Keep the snapshot if ScanImage rejects the write so a later
+            % STOP can retry restoring it rather than silently losing it.
+            obj.hSI.hBeams.powers=powers;
+            obj.patternPowerIndices=[];
+            obj.patternPowerOriginal=[];
+        end
         function validateRunningCounter(obj)
             if strcmpi(obj.hSI.acqState,'idle'), return; end
             assert(strcmpi(obj.hSI.acqState,'grab'), ...

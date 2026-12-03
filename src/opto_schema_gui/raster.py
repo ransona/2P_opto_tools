@@ -38,6 +38,8 @@ class RasterDesign:
     external_arm_source: str = ""
     simulate_external_ttl: bool = False
     external_trigger_enabled: bool | None = None
+    laser1_power_pct: float | None = None
+    laser2_power_pct: float | None = None
     # Rectangles use zero-based half-open image coordinates; plane 0 means all planes.
     rectangles: list[list[int]] = field(default_factory=list)
     scan: dict = field(default_factory=dict)
@@ -51,6 +53,10 @@ class RasterDesign:
                 self.external_trigger_enabled = False
 
     def validate(self):
+        for index, value in enumerate((self.laser1_power_pct, self.laser2_power_pct), 1):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                      or not math.isfinite(value) or not 0 <= value <= 100):
+                raise ValueError(f"Laser {index} power must be blank or a percentage from 0 to 100")
         if self.pattern not in PATTERNS:
             raise ValueError("Unknown raster pattern")
         if self.external_trigger_enabled is not None and not isinstance(self.external_trigger_enabled, bool):
@@ -87,13 +93,17 @@ class RasterDesign:
         # rectangle and hand-drawn editors; the schema retains the user-facing
         # hand_drawn type for round-tripping in the GUI.
         matlab_pattern = "custom" if self.pattern == "hand_drawn" else self.pattern
-        return dict(pattern=matlab_pattern, checkerSizePixels=self.checker_size,
+        options = dict(pattern=matlab_pattern, checkerSizePixels=self.checker_size,
                     lineBlockSize=self.stripe_height, everyNthVolume=self.every_nth_volume,
                     frameStartOffsetS=self.offset_us * 1e-6,
                     aomOpticalDelayS=self.aom_delay_us * 1e-6, offGuardS=self.guard_ms * 1e-3,
                     externalArmSource=self.external_arm_source if enabled else "",
                     simulateExternalTTL=False,
                     rectangles=self.rectangles, scanBasis=self.scan)
+        for index, value in enumerate((self.laser1_power_pct, self.laser2_power_pct), 1):
+            if value is not None:
+                options[f"laser{index}PowerPct"] = value
+        return options
 
 
 class RasterLibrary:

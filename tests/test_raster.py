@@ -16,6 +16,12 @@ def test_second_number_is_seconds(command, expected):
     assert opto_duration(command) == expected
 
 
+@pytest.mark.parametrize("value", [-1, 101, float("nan"), float("inf"), True, "20"])
+def test_invalid_pattern_laser_power_rejected(value):
+    with pytest.raises(ValueError, match="Laser 2 power"):
+        RasterDesign(laser2_power_pct=value).validate()
+
+
 @pytest.mark.parametrize("command", ["", "1", "1,0", "1,-1", "1,nan", "1,inf", "a,1", "1,2,"])
 def test_bad_commands_rejected(command):
     with pytest.raises(ValueError):

@@ -254,9 +254,20 @@ def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
     assert "trigger" not in widget.manual_buttons
     control.run_raster("Raster", "capture")
     widget.duration.setValue(0.5)
+    widget.laser1_power.setText("0")
+    widget.laser2_power.setText("25.5")
     saved = tmp_path / "test.raster.yaml"
     widget.save_schema(saved)
     assert load_raster_schema(saved).patterns["checkerboard_100"].duration_s == 0.5
+    stored = load_raster_schema(saved).patterns["checkerboard_100"].design
+    assert stored.laser1_power_pct == 0
+    assert stored.laser2_power_pct == 25.5
+    widget.move_pattern(1)
+    assert widget.laser1_power.text() == ""
+    assert widget.laser2_power.text() == ""
+    widget.move_pattern(-1)
+    assert widget.laser1_power.text() == "0"
+    assert widget.laser2_power.text() == "25.5"
 
     def click(action):
         widget.manual_buttons[action].click()

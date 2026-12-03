@@ -23,6 +23,16 @@ Only the separate opto_raster feature was updated.
 
 ## Schema v2
 
+Each pattern's `design` also accepts optional `laser1_power_pct` and
+`laser2_power_pct` (0–100 percent, using ScanImage beam indices 1 and 2).
+Omitted or null values leave that beam unchanged; zero is an explicit setting.
+PREP records the previous values and applies the specified powers through
+`hSI.hBeams.powers`. Completion, STOP, ScanImage acquisition end/abort, or a
+failed arm restores the saved powers for the overridden beams only. Powers
+remain overridden while a prepared/armed pattern waits for playback; STOP
+also cancels an unused PREP. ScanImage's calibration resolution and configured
+power limits still apply. The schema fields and UDP requests use the same path.
+
 - Uses the same configured save_root/schema_root and
   `<root>/<mouse ID>/<schema name>/schema.yaml` convention as SLM.
 - Common schemas use `<root>/common/<schema name>/schema.yaml` and explicit

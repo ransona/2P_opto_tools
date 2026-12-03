@@ -242,6 +242,12 @@ class RasterWidget(QWidget):
         self.plane = self.integer(0, 1000, 0)
         self.plane.setSpecialValueText("All planes")
         self.duration = self.decimal(0.001, 3600, 1, 3)
+        self.laser1_power = QLineEdit()
+        self.laser2_power = QLineEdit()
+        for widget in (self.laser1_power, self.laser2_power):
+            widget.setPlaceholderText("Unchanged")
+            widget.setToolTip("ScanImage beam power (%), 0–100. Blank leaves this laser unchanged. Restored after playback or stop.")
+            widget.textChanged.connect(self.mark_dirty)
         self.guard = self.decimal(0, 1000, 10, 3)
         self.brush_size = self.integer(1, 200, 20)
         self.capture_frames_button = QPushButton("Load rolling-average frames from MATLAB")
@@ -257,6 +263,8 @@ class RasterWidget(QWidget):
             ("Pattern name", self.name),
             ("Mask type", self.pattern),
             ("Duration (s)", self.duration),
+            ("Laser 1 power (%)", self.laser1_power),
+            ("Laser 2 power (%)", self.laser2_power),
             ("Checker size (pixels)", self.checker),
             ("Stripe height (pixels)", self.stripe),
             ("Every Nth volume", self.interval),
@@ -444,6 +452,8 @@ class RasterWidget(QWidget):
             every_nth_volume=self.interval.value(),
             offset_us=self.offset.value(),
             aom_delay_us=self.aom.value(),
+            laser1_power_pct=self._optional_power(self.laser1_power, 1),
+            laser2_power_pct=self._optional_power(self.laser2_power, 2),
             guard_ms=self.guard.value(),
             external_arm_source=self.external.text().strip()
             if self.trigger_mode.currentIndex() == 1
@@ -453,6 +463,19 @@ class RasterWidget(QWidget):
             rectangles=self._hand_rectangles() if self.pattern_key() == "hand_drawn" else deepcopy(self.design.rectangles),
             scan=deepcopy(self.schema.scan_config),
         )
+
+    @staticmethod
+    def _optional_power(widget, index):
+        text = widget.text().strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            raise ValueError(f"Laser {index} power must be blank or a percentage from 0 to 100")
+        if not np.isfinite(value) or not 0 <= value <= 100:
+            raise ValueError(f"Laser {index} power must be blank or a percentage from 0 to 100")
+        return value
 
     def _hand_rectangles(self):
         """Convert painted masks to compact row-run rectangles for MATLAB."""
@@ -601,6 +624,9 @@ class RasterWidget(QWidget):
         self.name.setText(self._active_pattern)
         self.pattern.setCurrentIndex(max(0, self.pattern.findData(self.design.pattern)))
         self.duration.setValue(stimulus.duration_s)
+        for widget, value in ((self.laser1_power, self.design.laser1_power_pct),
+                              (self.laser2_power, self.design.laser2_power_pct)):
+            widget.setText("" if value is None else f"{value:g}")
         for widget, value in (
             (self.checker, self.design.checker_size),
             (self.stripe, self.design.stripe_height),

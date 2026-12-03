@@ -35,6 +35,26 @@ def test_raster_schema_round_trip_and_slm_rejection(tmp_path):
         load_schema(path)
 
 
+def test_pattern_laser_powers_round_trip_and_udp_resolution(tmp_path):
+    sample = Path(__file__).resolve().parents[1] / "examples" / "raster_test_schema.yaml"
+    schema = load_raster_schema(sample)
+    first, second = list(schema.patterns)[:2]
+    schema.scan_config = deepcopy(RasterSimulation().scan_config)
+    schema.patterns[first].design.laser1_power_pct = 0
+    schema.patterns[first].design.laser2_power_pct = 32.5
+    path = raster_schema_path(tmp_path, schema.mouse_id, schema.name, schema.common_schema)
+    save_raster_schema(path, schema)
+    loaded = load_raster_schema(path)
+    assert loaded.patterns[first].design.laser1_power_pct == 0
+    assert loaded.patterns[second].design.laser1_power_pct is None
+    design, _, _ = resolve_raster_request(dict(schema_name=schema.name, pattern_name=first,
+        mouse_id=schema.mouse_id, common_schema=schema.common_schema), tmp_path,
+        trigger_settings={"external_trigger": False, "external_arm_source": ""})
+    assert design.options()["laser1PowerPct"] == 0
+    assert design.options()["laser2PowerPct"] == 32.5
+    assert "laser1PowerPct" not in loaded.effective_stimulus(second).design.options()
+
+
 @pytest.mark.parametrize(
     "mutation", ["type", "version", "selection", "duration", "pattern"]
 )
