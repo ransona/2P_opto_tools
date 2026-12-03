@@ -1707,6 +1707,7 @@ class ScanImageControlWidget(QWidget):
         buttons = QDialogButtonBox()
         calibrate = buttons.addButton("Calibrate center-strip timing…", QDialogButtonBox.ButtonRole.ActionRole)
         plot_offsets = buttons.addButton("Plot saved zoom offsets…", QDialogButtonBox.ButtonRole.ActionRole)
+        plot_phase = buttons.addButton("Plot ScanImage phase offsets…", QDialogButtonBox.ButtonRole.ActionRole)
         save = buttons.addButton("Save settings", QDialogButtonBox.ButtonRole.AcceptRole)
         close = buttons.addButton(QDialogButtonBox.StandardButton.Close)
         save.clicked.connect(
@@ -1717,6 +1718,7 @@ class ScanImageControlWidget(QWidget):
         close.clicked.connect(dialog.reject)
         calibrate.clicked.connect(lambda: self._open_raster_calibration_dialog(path_name))
         plot_offsets.clicked.connect(lambda: self._show_saved_raster_offsets(path_name))
+        plot_phase.clicked.connect(lambda: self._show_scanimage_phase_offsets(path_name))
         layout.addWidget(buttons)
         dialog.show()
         dialog.raise_()
@@ -1766,6 +1768,80 @@ class ScanImageControlWidget(QWidget):
         dialog.raise_()
         dialog.activateWindow()
         self._raster_offsets_dialog = dialog
+
+    def _show_scanimage_phase_offsets(self, path_name: str) -> None:
+        """Plot the per-zoom phase corrections currently used by ScanImage raster PREP."""
+        offsets = load_raster_calibration_offsets(self.repo_root)
+        live_phase = None
+        live_zoom = None
+        live_source = "saved GUI config"
+        try:
+            runtime = self._ensure_session(path_name)
+            if not runtime.session.simulated:
+                lines = runtime.session.eval(
+                    "t=capturePhotoStimVolumeTiming(hSI); "
+                    "disp(['RASTER_SCAN_PHASE ' jsonencode(struct("
+                    "'zoom',t.scanZoomFactor,'linePhase',t.linePhase))]);",
+                    timeout_s=min(runtime.path_config.command_timeout_s, 10),
+                )
+                packet = next((json.loads(line[len("RASTER_SCAN_PHASE "):])
+                               for line in lines if line.startswith("RASTER_SCAN_PHASE ")), None)
+                if packet:
+                    live_zoom = float(packet.get("zoom"))
+                    live_phase = float(packet.get("linePhase"))
+                    live_source = "live ScanImage config + saved zoom corrections"
+        except Exception as exc:
+            self.signals.log_message.emit(f"[{path_name}] ScanImage phase plot used saved values: {exc}")
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"ScanImage phase offsets by zoom — {path_name}")
+        dialog.resize(780, 560)
+        layout = QVBoxLayout(dialog)
+        if not offsets:
+            layout.addWidget(QLabel("No zoom-specific phase offsets are saved in config.ini yet."))
+        else:
+            rows = []
+            for key, value in offsets.items():
+                try:
+                    zoom = float(key[2:].replace("_", ".")) if key.startswith("z_") else float("nan")
+                except ValueError:
+                    zoom = float("nan")
+                rows.append((zoom, key, value))
+            rows.sort(key=lambda row: (not math.isfinite(row[0]), row[0], row[1]))
+            figure = Figure(figsize=(7.8, 5.2), layout="constrained")
+            canvas = FigureCanvasQTAgg(figure)
+            axis = figure.subplots()
+            valid = [(zoom, value) for zoom, _, value in rows if math.isfinite(zoom)]
+            if valid:
+                axis.plot([row[0] for row in valid], [row[1] * 1e6 for row in valid], "o-", label="saved correction")
+                if live_zoom is not None and live_phase is not None:
+                    axis.axvline(live_zoom, color="tab:red", linestyle="--", linewidth=0.9,
+                                 label=f"current zoom {live_zoom:g}; linePhase={live_phase:g}")
+                axis.set_xlabel("ScanImage zoom")
+                axis.set_ylabel("Raster phase/frame correction (µs)")
+                axis.set_title("ScanImage raster phase offsets by zoom")
+                axis.grid(True, alpha=0.3)
+                axis.legend(loc="best")
+            else:
+                axis.text(0.5, 0.5, "Saved entries have unrecognized zoom keys", ha="center", va="center")
+                axis.set_axis_off()
+            canvas.draw_idle()
+            layout.addWidget(canvas, 1)
+            current = ""
+            if live_zoom is not None:
+                current = f"\nLive ScanImage: zoom={live_zoom:g}, linePhase={live_phase:g}"
+            layout.addWidget(QLabel(f"Source: {live_source}.{current}"))
+            table = QPlainTextEdit()
+            table.setReadOnly(True)
+            table.setPlainText("\n".join(f"{key}: {value * 1e6:+.3f} µs" for _, key, value in rows))
+            layout.addWidget(table)
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        self._raster_phase_offsets_dialog = dialog
 
     def _open_raster_calibration_dialog(self, path_name: str) -> None:
         dialog = QDialog(self)
