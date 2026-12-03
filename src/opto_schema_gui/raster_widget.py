@@ -84,6 +84,10 @@ class HandDrawDialog(QDialog):
         self.erase_button.setCheckable(True)
         self.erase_button.toggled.connect(lambda checked: setattr(self, "erase", bool(checked)))
         controls.addWidget(self.erase_button)
+        self.fill_button = QPushButton("Fill")
+        self.fill_button.setCheckable(True)
+        self.fill_button.setToolTip("Click to fill a connected blank region. Enable Erase to clear a connected mask region.")
+        controls.addWidget(self.fill_button)
         clear = QPushButton("Clear mask")
         clear.clicked.connect(self.clear_mask)
         controls.addWidget(clear)
@@ -136,8 +140,30 @@ class HandDrawDialog(QDialog):
 
     def _press(self, event):
         if event.button == 1:
+            if self.fill_button.isChecked():
+                self._pressed = False
+                self._fill(event)
+                return
             self._pressed = True
             self._paint(event)
+
+    def _fill(self, event):
+        if event.inaxes is not self.axes or event.xdata is None or event.ydata is None:
+            return
+        x, y = int(round(event.xdata)), int(round(event.ydata))
+        if not (0 <= x < self.mask.shape[1] and 0 <= y < self.mask.shape[0]):
+            return
+        value = not self.erase
+        if self.mask[y, x] == value:
+            return
+        from scipy.ndimage import binary_propagation
+
+        seed = np.zeros_like(self.mask)
+        seed[y, x] = True
+        # Four-connected pixels prevent fill leaking through diagonal corners.
+        region = binary_propagation(seed, mask=self.mask == self.mask[y, x])
+        self.mask[region] = value
+        self._draw()
 
     def _move(self, event):
         if self._pressed:

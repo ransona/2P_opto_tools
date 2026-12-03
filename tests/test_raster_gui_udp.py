@@ -241,6 +241,27 @@ def test_force_reset_button_during_grab(gui):
     assert "optoRasterCommand('reset_force'" in raster_command("reset_force")
 
 
+def test_hand_draw_fill_and_erase_respect_boundary(gui):
+    import numpy as np
+    from opto_schema_gui.raster_widget import HandDrawDialog
+
+    mask = np.zeros((20, 20), dtype=bool)
+    mask[4:16, 4] = mask[4:16, 15] = True
+    mask[4, 4:16] = mask[15, 4:16] = True
+    dialog = HandDrawDialog(mask)
+    dialog.fill_button.setChecked(True)
+    event = SimpleNamespace(button=1, inaxes=dialog.axes, xdata=10, ydata=10)
+    dialog._press(event)
+    assert dialog.mask[4:16, 4:16].all()
+    assert not dialog.mask[:4].any()
+    assert not dialog._pressed
+    assert not mask[10, 10]  # Cancel must leave the caller's mask untouched.
+    dialog.erase_button.setChecked(True)
+    dialog._press(event)
+    assert not dialog.mask.any()
+    dialog.close()
+
+
 def test_raster_schema_buttons_prep_arm_trigger(gui, tmp_path):
     from opto_schema_gui.raster_schema import load_raster_schema
 
