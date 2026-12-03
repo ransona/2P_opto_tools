@@ -66,6 +66,10 @@ of stimulation. With five planes, its rising edges occur at acquired frames
 6,11,16,... . The first volume is intentionally skipped. A one-volume Grab
 cannot exercise this trigger path. The generic divider accepts N>=4; N=1
 bypasses division, and two-/three-frame volumes are explicitly unsupported.
+Clock/start-margin calibration follows the same routing: one-plane scans use
+the direct ScanImage frame clock as the volume source, while multi-plane scans
+use Slot4 ctr0's divided output. This avoids requiring a nonexistent ctr0 pulse
+when running a single-plane acquisition.
 
 Normal RESET COUNTER is idle-only. PREP, ARM, playback completion and STOP
 preserve the divider and monitor. Reset before each new Grab. A separate

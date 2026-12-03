@@ -6,6 +6,20 @@ if nargin<1, targetS=750e-9; end
 assert(strcmpi(hSI.acqState,'grab'),'Start Grab before calibrating clock phase.');
 rasterPhaseCorrectedClock('enable');
 periodS=1/(hSI.hScan2D.scannerFrequency*hSI.hScan2D.resonantTimebaseTicksPerPeriod);
+% The volume source depends on the active stack geometry.  With one plane
+% there is no frame divider: the ScanImage frame clock is the volume edge.
+% For multi-plane stacks PhotoStimVolumeController divides the frame clock
+% with Slot4 ctr0 and routes its output as Ctr0InternalOutput.  Calibration
+% must measure the same source that will start playback.
+framesPerVolume=hSI.hStackManager.numFramesPerVolumeWithFlyback;
+assert(isscalar(framesPerVolume) && isfinite(framesPerVolume) && ...
+    framesPerVolume>=1 && framesPerVolume==round(framesPerVolume), ...
+    'Invalid frames-per-volume value.');
+if framesPerVolume==1
+    volumeSource='/PXI1Slot3/PXI_Trig1';
+else
+    volumeSource='/PXI1Slot4/Ctr0InternalOutput';
+end
 guard=onCleanup(@()rasterClockPhaseProbe('stop')); %#ok<NASGU>
 raw=measure('/PXI1Slot4/PXI_Trig6');
 delay=200e-9;
@@ -39,10 +53,11 @@ assert(samples.count==2500 && all(abs(counts-expected)<=1) && abs(mean(counts)-e
 result=struct('rawPhaseS',median(raw),'targetS',targetS,'correctedPhaseS',phase, ...
     'errorS',errorS,'delayS',delay,'edge',edge,'trials',trials, ...
     'ticksPerPeriodMean',mean(counts),'ticksPerPeriodMin',min(counts), ...
-    'ticksPerPeriodMax',max(counts),'source','/PXI1Slot4/PXI_Trig7');
+    'ticksPerPeriodMax',max(counts),'source','/PXI1Slot4/PXI_Trig7', ...
+    'framesPerVolume',framesPerVolume,'volumeSource',volumeSource);
 % A stable clock alone does not ensure a deterministic FIRST sample. Measure
 % and move the actual volume-derived start pulse midway between clock edges.
-rasterClockPhaseProbe('prepare','/PXI1Slot4/Ctr0InternalOutput','/PXI1Slot4/PXI_Trig7',8);
+rasterClockPhaseProbe('prepare',volumeSource,'/PXI1Slot4/PXI_Trig7',8);
 rasterClockPhaseProbe('start'); vg=rasterClockPhaseProbe('read');
 assert(vg.count==8,'Incomplete volume-to-clock measurement.');
 result.volumeToClockMedianS=median(vg.seconds);
@@ -55,7 +70,7 @@ for k=1:4
     gc=gate.createCOPulseChanTime('PXI1Slot4',2,'StartMargin',1e-6,1e-6,gateDelay);
     gc.set('ctrTimebaseSrc','/PXI1Slot4/100MHzTimebase');
     gate.cfgImplicitTiming('DAQmx_Val_FiniteSamps',1);
-    gate.cfgDigEdgeStartTrig('/PXI1Slot4/Ctr0InternalOutput','DAQmx_Val_Rising');
+    gate.cfgDigEdgeStartTrig(volumeSource,'DAQmx_Val_Rising');
     gate.set('startTrigRetriggerable',true);
     gc.set('enableInitialDelayOnRetrigger',true);
     rasterClockPhaseProbe('prepare','/PXI1Slot4/Ctr2InternalOutput','/PXI1Slot4/PXI_Trig7',8);
@@ -75,7 +90,7 @@ result.startGateDelayS=gateDelay;
 result.startMarginMedianS=gap;
 result.startMarginMinS=min(gm.seconds);
 result.startMarginMaxS=max(gm.seconds);
-rasterClockPhaseProbe('prepare','/PXI1Slot4/Ctr0InternalOutput','/PXI1Slot4/Ctr2InternalOutput',8);
+rasterClockPhaseProbe('prepare',volumeSource,'/PXI1Slot4/Ctr2InternalOutput',8);
 rasterClockPhaseProbe('start'); gl=rasterClockPhaseProbe('read');
 assert(gl.count==8,'Incomplete start-gate latency measurement.');
 result.startGateLatencyS=median(gl.seconds);

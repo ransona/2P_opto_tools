@@ -178,11 +178,20 @@ def test_json_udp_and_config_defaults(gui):
         assert "duration" in reply["error"]
 
 
-def test_simulated_experiment_starts_via_event_transport(gui):
+def test_simulated_experiment_starts_via_event_transport(gui, monkeypatch):
     app, control, widget, path, calls = gui
-    control._start_acquisition("Raster", "2026-12-02_01_TEST")
-    assert control._runtimes["Raster"].status == "acquiring"
-    assert control._runtimes["Raster"].session.simulated
+    runtime = control._ensure_session("Raster")
+    startup = []
+    monkeypatch.setattr(runtime.session, "eval", lambda command, **kwargs: startup.append(command) or [])
+    monkeypatch.setattr(runtime.session, "queue_grab", lambda **kwargs: startup.append("grab"))
+    control._start_acquisition("Raster", "2026-12-02_01_TEST", enable_logging=True)
+    assert runtime.status == "acquiring"
+    assert runtime.session.simulated
+    assert len(startup) == 2 and startup[1] == "grab"
+    command = startup[0]
+    assert command.index("start_script.m") < command.index("hChannels.loggingEnable = true")
+    assert "if isempty(hSI.hChannels.channelSave)" in command
+    assert "hSI.hChannels.channelSave = hSI.hChannels.channelDisplay" in command
 
 
 def test_main_window_contains_raster_tab(gui, monkeypatch):

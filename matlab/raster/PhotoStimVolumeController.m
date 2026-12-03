@@ -179,7 +179,6 @@ classdef PhotoStimVolumeController < handle
             obj.timing.requestedVolumes = obj.requestedVolumes;
             obj.timing.counterDevice = obj.counterDevice;
             obj.timing.counterID = obj.counterID;
-            obj.timing.counterOutput = obj.counterOutput;
             obj.timing.volumePulseTerminal = obj.volumePulseTerminal;
             obj.timing.volumePulseRouteConnected = obj.volumePulseRouteConnected;
             obj.timing.outputChannel = [obj.outputDevice '/' obj.outputChannel];
@@ -194,6 +193,7 @@ classdef PhotoStimVolumeController < handle
             obj.timing.armGateDelayS = obj.armGateDelayS;
             obj.timing.retriggerable = false;
             obj.createTasks();
+            obj.timing.counterOutput = obj.counterOutput;
             obj.timing.volumePulseRouteConnected = obj.volumePulseRouteConnected;
             obj.prepared = true;
             obj.lastError = '';
@@ -376,11 +376,10 @@ classdef PhotoStimVolumeController < handle
             if isempty(obj.timing) || ~isstruct(obj.timing) || ...
                     ~isfield(obj.timing,'framesPerVolume')
                 obj.timing=capturePhotoStimVolumeTiming(obj.hSI,obj.sampleRateHz);
-                obj.timing.divideBy=currentPlanes;
             elseif obj.timing.framesPerVolume ~= currentPlanes
                 obj.timing=capturePhotoStimVolumeTiming(obj.hSI,obj.sampleRateHz);
-                obj.timing.divideBy=currentPlanes;
             end
+            obj.timing.divideBy=currentPlanes;
             obj.stopVolumeCounter();
             obj.configureDividerTask();
             obj.configureVolumeCountTask();
@@ -391,7 +390,9 @@ classdef PhotoStimVolumeController < handle
             obj.lastError='';
         end
         function startVolumeCounter(obj)
-            if isempty(obj.hDividerTask), obj.configureDividerTask(); end
+            if isnan(obj.dividerPlanes) || (obj.dividerPlanes>1 && isempty(obj.hDividerTask))
+                obj.configureDividerTask();
+            end
             if ~isempty(obj.hMonitorTask) && ~obj.volumeCountRunning
                 obj.hMonitorTask.start();
                 obj.volumeCountRunning=true;
@@ -547,8 +548,9 @@ classdef PhotoStimVolumeController < handle
             names = {'PhotoStim_VolumeDivider','PhotoStim_VolumeDO','PhotoStim_VolumeMonitor'};
             if taskMap.isKey(names{2}), obj.releaseTask(taskMap(names{2})); end
             divideBy = obj.timing.divideBy;
-            if obj.dividerPlanes ~= divideBy || isempty(obj.hDividerTask)
-                assert(~obj.dividerRunning, ...
+            % Divide-by-one uses the frame clock directly and has no ctr0 task.
+            if obj.dividerPlanes ~= divideBy || (divideBy>1 && isempty(obj.hDividerTask))
+                assert(~obj.dividerRunning || strcmpi(obj.hSI.acqState,'idle'), ...
                     'Cannot change the volume divider while it is running.');
                 obj.stopVolumeCounter();
                 obj.configureDividerTask();

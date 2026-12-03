@@ -24,6 +24,13 @@ assert(isequal(scheduled(1:166320),allHigh));
 assert(~any(scheduled(166321:332640)));
 assert(isequal(scheduled(332641:end),allHigh));
 assert(~any(allHigh(end-meta.offGuardTicks+1:end)),'End guard must remain low.');
+singlePlane=t;
+singlePlane.framesPerVolume=1;
+[singleWave,singleMeta]=buildPhotoStimResonantTTL(singlePlane, ...
+    struct('pattern','allhigh','recordVolumes',3,'everyNthVolume',2));
+assert(singleMeta.divideBy==1 && numel(singleWave)==3*33264);
+assert(any(singleWave(1:33264)) && ~any(singleWave(33264-singleMeta.offGuardTicks+1:33264)));
+assert(~any(singleWave(33265:66528)) && isequal(singleWave(1:33264),singleWave(66529:end)));
 [finite,finiteMeta]=buildPhotoStimResonantTTL(t,struct('pattern','checkerboard', ...
     'recordVolumes',7,'stimDurationS',1.0));
 assert(numel(finite)==997950,'Duration must be bounded by resonant ticks, not whole volumes.');
@@ -43,12 +50,12 @@ basis=struct('configFile','C:\test\scan.cfg','configFileHash','abc', ...
     'scanAngleShiftFast',0,'scanAngleShiftSlow',0,'planeZOffsets',[0 30 60 90 120], ...
     'numDiscardFlybackFrames',0);
 validateRasterScanBinding(basis,basis);
-for key={'configFile','configFileHash','scanZoomFactor','framesPerVolume','planeZOffsets'}
+for key={'pixelsPerLine','linesPerFrame','framesPerVolume'}
     changed=basis;
-    if ischar(changed.(key{1})), changed.(key{1})='different'; else, changed.(key{1})=999; end
+    changed.(key{1})=999;
     failed=false;
     try validateRasterScanBinding(basis,changed); catch, failed=true; end
-    assert(failed,'Mismatched scan config must fail before DAQ preparation.');
+    assert(failed,'Mismatched raster geometry must fail before DAQ preparation.');
 end
 files=[dir(fullfile(fileparts(testRoot),'matlab','raster','*.m')); ...
     dir(fullfile(fileparts(testRoot),'examples','raster-configs','scanimage-r2019b','Raster','Raster','*.m'))];

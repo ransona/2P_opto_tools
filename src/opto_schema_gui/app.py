@@ -4617,5 +4617,10 @@ def main() -> None:
         target_x = geometry.x() + max(0, (geometry.width() - target_width) // 2)
         target_y = geometry.y() + max(0, (geometry.height() - target_height) // 2)
         window.setGeometry(target_x, target_y, target_width, target_height)
-    window.show()
+    # Do not inherit a minimized state from the launcher or a previous
+    # Windows window state.  The GUI should be visible immediately at startup.
+    window.setWindowState(Qt.WindowState.WindowNoState)
+    window.showNormal()
+    window.raise_()
+    window.activateWindow()
     sys.exit(app.exec())

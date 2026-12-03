@@ -1491,7 +1491,8 @@ class ScanImageControlWidget(QWidget):
         """Infer playback's first frame from consistent hardware counters.
 
         Reject readings crossing a volume edge or too close to a record edge.
-        The divider's count k identifies acquired frame 1+k*N (first edge N+1).
+        For a divided stack, the first edge is on frame N+1. In single-plane
+        mode the monitor counts the frame clock starting at frame 1.
         """
         numeric = ("before", "after", "samples", "volumeTicks", "frameTicks", "planes", "expected", "guardTicks")
         if any(not isinstance(snapshot.get(key), (int, float)) or not math.isfinite(snapshot[key])
@@ -1510,7 +1511,7 @@ class ScanImageControlWidget(QWidget):
         start_count = int(before) - int(samples // vt)
         if start_count < 1:
             return None
-        first_frame = 1 + start_count * int(planes)
+        first_frame = start_count if planes == 1 else 1 + start_count * int(planes)
         # Skip the initial frame and final partial/guarded frame. Return an
         # inclusive range of complete frames from the known active record.
         last_frame = first_frame + int((snapshot["expected"] - snapshot["guardTicks"]) // ft) - 1
@@ -4936,7 +4937,7 @@ class ScanImageControlWidget(QWidget):
         if normalized == "acquire":
             if not exp_id:
                 raise ValueError("exp_id is required for acquire")
-            self._spawn_action(path_name, "acquire", lambda name: self._start_acquisition(name, exp_id))
+            self._spawn_action(path_name, "acquire", lambda name: self._start_acquisition(name, exp_id, enable_logging=True))
             return {"started": True}
         if normalized == "stop_acquisition":
             self._spawn_action(path_name, "stop acquisition", self._stop_acquisition)
@@ -5480,7 +5481,7 @@ class ScanImageControlWidget(QWidget):
             raise ValueError("Exp ID is required for acquisition")
         self._start_acquisition(path_name, exp_id)
 
-    def _start_acquisition(self, path_name: str, exp_id: str) -> None:
+    def _start_acquisition(self, path_name: str, exp_id: str, *, enable_logging: bool = False) -> None:
         runtime = self._ensure_session(path_name)
         context = build_experiment_context(runtime.path_config, exp_id)
         self._last_exp_id = exp_id
@@ -5489,13 +5490,28 @@ class ScanImageControlWidget(QWidget):
         )
         with runtime.lock:
             assert runtime.session is not None
+            config = runtime.path_config
+            command = build_run_script_command(config, "start_script.m", context_to_matlab_variables(context))
+            if enable_logging:
+                hsi = config.hsi_variable
+                channels = f"{hsi}.hChannels"
+                logging_setup = (
+                    f"global {hsi};\n"
+                    f"assert(strcmpi({hsi}.acqState,'idle'),'ScanImage must be idle before enabling Grab logging.');\n"
+                    f"if isempty({channels}.channelSave),\n"
+                    f"    assert(~isempty({channels}.channelDisplay),'Select a ScanImage channel to save.');\n"
+                    f"    {channels}.channelSave = {channels}.channelDisplay;\n"
+                    "end\n"
+                    f"if ~{channels}.loggingEnable, {channels}.loggingEnable = true; end\n"
+                    "disp('ScanImage Grab logging enabled');"
+                )
+                # UDP starts Grab separately. Engine paths can start it in the script.
+                if config.workspace_transport == "udp":
+                    command = f"{command}\n{logging_setup}"
+                else:
+                    command = f"{logging_setup}\n{command}"
             lines = runtime.session.eval(
-                build_run_script_command(
-                    runtime.path_config,
-                    "start_script.m",
-                    context_to_matlab_variables(context),
-                ),
-                timeout_s=runtime.path_config.command_timeout_s,
+                command, timeout_s=config.command_timeout_s,
             )
             if runtime.path_config.workspace_transport == "udp":
                 self._emit_lines(path_name, lines)
@@ -6667,7 +6683,7 @@ class ScanImageControlWidget(QWidget):
             if not exp_id:
                 self.signals.log_message.emit(f"[{path_name} udp] acquire ignored: no expID provided")
                 return
-            self._spawn_action(path_name, f"UDP {command}", lambda name: self._start_acquisition(name, exp_id))
+            self._spawn_action(path_name, f"UDP {command}", lambda name: self._start_acquisition(name, exp_id, enable_logging=True))
             return
         if command == "focus":
             self._spawn_action(path_name, "UDP focus", self._focus_path)
@@ -8962,7 +8978,7 @@ class ScanImageControlWidget(QWidget):
                 return
 
             def worker() -> None:
-                ok = self._run_action(path_name, "legacy GOGO", lambda name: self._start_acquisition(name, exp_id))
+                ok = self._run_action(path_name, "legacy GOGO", lambda name: self._start_acquisition(name, exp_id, enable_logging=True))
                 if ok:
                     send_ready()
 

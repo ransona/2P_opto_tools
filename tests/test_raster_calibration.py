@@ -44,6 +44,9 @@ def test_playback_interval_uses_hardware_count_not_software_volume_total():
                     guardTicks=10000, armed=True, completed=False)
     # Started on counter edge 6, acquired frame 31; guard excludes final frame.
     assert ScanImageControlWidget._raster_calibration_interval(snapshot) == (31, 39)
+    # Direct frame-clock counts start at frame 1 in single-plane mode.
+    single_plane = dict(snapshot, planes=1, volumeTicks=33264, samples=33264+1000, expected=99800)
+    assert ScanImageControlWidget._raster_calibration_interval(single_plane) == (6, 7)
     for update in (dict(before=6), dict(samples=166320), dict(completed=True),
                    dict(armed=False), dict(samples=None)):
         assert ScanImageControlWidget._raster_calibration_interval(dict(snapshot, **update)) is None
