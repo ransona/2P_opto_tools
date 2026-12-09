@@ -123,10 +123,12 @@ class RasterModeDialog(QDialog):
             button = QPushButton(title)
             button.setCheckable(True)
             button.setMinimumHeight(90)
+            active_color = "#1d4ed8" if mode == "stimulation" else "#166534"
+            active_border = "#1e40af" if mode == "stimulation" else "#14532d"
             button.setStyleSheet(
                 "QPushButton {font-size: 20px; font-weight: bold; padding: 12px; "
                 "border: 2px solid #64748b; background: #e2e8f0; color: #334155;} "
-                "QPushButton:checked {background: #166534; color: white; border-color: #14532d;} "
+                f"QPushButton:checked {{background: {active_color}; color: white; border-color: {active_border};}} "
                 "QPushButton:disabled:!checked {color: #64748b; background: #e2e8f0;}"
             )
             button.clicked.connect(lambda _, mode=mode: self.select_mode(mode))
