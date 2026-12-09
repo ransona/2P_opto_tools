@@ -67,9 +67,9 @@ def configured_raster_timing_offset_us() -> float:
     config = configparser.ConfigParser()
     config.read(Path(__file__).resolve().parents[2] / "config.ini")
     try:
-        return config.getfloat("raster", "timing_offset_us", fallback=-9.95)
+        return config.getfloat("raster", "timing_offset_us", fallback=0.0)
     except (ValueError, TypeError):
-        return -9.95
+        return 0.0
 
 
 def validate_scan_binding(basis, current):
