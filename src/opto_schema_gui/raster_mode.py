@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QButtonGroup, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 
 class RasterModeControl(QObject):
@@ -119,11 +119,28 @@ class RasterModeDialog(QDialog):
         self.help_label = QLabel()
         self.help_label.setWordWrap(True)
         layout.addWidget(self.help_label)
-        self.switch_button = QPushButton()
-        self.switch_button.setMinimumHeight(90)
-        self.switch_button.setStyleSheet("font-size: 22px; font-weight: bold;")
-        self.switch_button.clicked.connect(self.switch)
-        layout.addWidget(self.switch_button)
+        switch_row = QHBoxLayout()
+        switch_row.setSpacing(0)
+        self.mode_buttons = {}
+        self.button_group = QButtonGroup(self)
+        for mode, title in (("stimulation", "Raster stimulation"), ("imaging", "Imaging")):
+            button = QPushButton(title)
+            button.setCheckable(True)
+            button.setMinimumHeight(90)
+            button.setStyleSheet(
+                "QPushButton {font-size: 20px; font-weight: bold; padding: 12px; "
+                "border: 2px solid #64748b; background: #e2e8f0; color: #334155;} "
+                "QPushButton:checked {background: #166534; color: white; border-color: #14532d;} "
+                "QPushButton:disabled:!checked {color: #64748b; background: #e2e8f0;}"
+            )
+            button.clicked.connect(lambda _, mode=mode: self.select_mode(mode))
+            self.button_group.addButton(button)
+            self.mode_buttons[mode] = button
+            switch_row.addWidget(button)
+        layout.addLayout(switch_row)
+        self.progress_label = QLabel()
+        self.progress_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.progress_label)
         self.error_label = QLabel()
         self.error_label.setWordWrap(True)
         self.error_label.setStyleSheet("color: #b91c1c;")
@@ -134,9 +151,12 @@ class RasterModeDialog(QDialog):
         state.changed.connect(self.refresh)
         self.refresh()
 
-    def switch(self):
-        if self.state.confirmed and not self.state.switching:
-            self.state.request("imaging" if self.state.mode == "stimulation" else "stimulation")
+    def select_mode(self, mode):
+        # A click requests a change; the highlighted position remains the
+        # confirmed MATLAB mode until that change succeeds.
+        self.refresh()
+        if self.state.confirmed and not self.state.switching and mode != self.state.mode:
+            self.state.request(mode)
 
     def refresh(self):
         state = self.state
@@ -145,10 +165,13 @@ class RasterModeDialog(QDialog):
         self.help_label.setText("Output is continuously HIGH." if state.mode == "imaging" else
             "Output is normally LOW, controlled by the pattern." if state.mode == "stimulation" else
             "Reading the current mode from MATLAB…")
-        self.switch_button.setText("Switching…" if state.switching else
-            "Checking mode…" if not state.confirmed else
-            "Switch to Imaging" if state.mode == "stimulation" else "Switch to Raster stimulation")
-        self.switch_button.setEnabled(state.confirmed and not state.switching)
+        self.button_group.setExclusive(False)
+        for mode, button in self.mode_buttons.items():
+            button.setChecked(mode == state.mode)
+            button.setEnabled(state.confirmed and not state.switching)
+        self.button_group.setExclusive(True)
+        self.progress_label.setText("Switching…" if state.switching else
+            "Checking current mode…" if not state.confirmed else "Current mode highlighted")
         self.error_label.setText(state.error)
 
     def showEvent(self, event):

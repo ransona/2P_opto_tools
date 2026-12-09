@@ -268,10 +268,13 @@ def test_raster_mode_popout_confirms_syncs_and_leaves_mode_on_close(gui, monkeyp
     assert all(call[0][1] == "capture" for call in calls)
     state.open()
     assert state.dialog is dialog
-    dialog.switch_button.click()
-    assert state.switching and not dialog.switch_button.isEnabled()
+    assert dialog.mode_buttons["stimulation"].isChecked()
+    dialog.mode_buttons["imaging"].click()
+    assert state.switching and not dialog.mode_buttons["imaging"].isEnabled()
+    assert dialog.mode_buttons["stimulation"].isChecked()
     wait_for(lambda: not state.switching)
     assert state.mode == "imaging"
+    assert dialog.mode_buttons["imaging"].isChecked()
     combo = next(c for c in control._path_tabs["Raster"].tab.findChildren(QComboBox)
                  if c.findData("stimulation") >= 0)
     assert combo.currentData() == "imaging"
@@ -287,9 +290,10 @@ def test_raster_mode_popout_confirms_syncs_and_leaves_mode_on_close(gui, monkeyp
         control.raster_result_ready.emit(name, mode, {"error": "Stop the prepared stimulation first"})
 
     monkeypatch.setattr(control, "_set_raster_output_mode", reject)
-    dialog.switch_button.click()
+    dialog.mode_buttons["stimulation"].click()
     wait_for(lambda: not state.switching)
     assert state.mode == "imaging" and combo.currentData() == "imaging"
+    assert dialog.mode_buttons["imaging"].isChecked()
     assert "Stop the prepared" in dialog.error_label.text()
     state.poll()
     wait_for(lambda: not state.polling)
@@ -323,7 +327,7 @@ def test_raster_mode_poll_skips_busy_matlab_and_stale_results(gui):
         app.processEvents()
         time.sleep(.005)
     assert state.confirmed and state.mode == "stimulation"
-    assert state.dialog.switch_button.isEnabled()
+    assert state.dialog.mode_buttons["stimulation"].isEnabled()
 
 
 def test_hand_draw_fill_and_erase_respect_boundary(gui):
