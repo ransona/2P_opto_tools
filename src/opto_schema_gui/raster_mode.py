@@ -109,13 +109,9 @@ class RasterModeDialog(QDialog):
         super().__init__(state.control, Qt.WindowType.WindowStaysOnTopHint)
         self.state = state
         self.setWindowTitle(f"Raster laser mode — {state.path}")
-        self.resize(430, 250)
+        self.resize(430, 190)
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(f"ScanImage path: {state.path}"))
-        self.mode_label = QLabel()
-        self.mode_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.mode_label.setStyleSheet("font-size: 24px; font-weight: bold;")
-        layout.addWidget(self.mode_label)
         self.help_label = QLabel()
         self.help_label.setWordWrap(True)
         layout.addWidget(self.help_label)
@@ -160,8 +156,6 @@ class RasterModeDialog(QDialog):
 
     def refresh(self):
         state = self.state
-        self.mode_label.setText("Imaging" if state.mode == "imaging" else
-            "Raster stimulation" if state.mode == "stimulation" else "Checking mode…")
         self.help_label.setText("Output is continuously HIGH." if state.mode == "imaging" else
             "Output is normally LOW, controlled by the pattern." if state.mode == "stimulation" else
             "Reading the current mode from MATLAB…")
@@ -171,8 +165,10 @@ class RasterModeDialog(QDialog):
             button.setEnabled(state.confirmed and not state.switching)
         self.button_group.setExclusive(True)
         self.progress_label.setText("Switching…" if state.switching else
-            "Checking current mode…" if not state.confirmed else "Current mode highlighted")
+            "Checking current mode…" if not state.confirmed else "")
+        self.progress_label.setVisible(bool(self.progress_label.text()))
         self.error_label.setText(state.error)
+        self.error_label.setVisible(bool(state.error))
 
     def showEvent(self, event):
         super().showEvent(event)
