@@ -106,7 +106,10 @@ class RasterModeControl(QObject):
 
 class RasterModeDialog(QDialog):
     def __init__(self, state):
-        super().__init__(state.control, Qt.WindowType.WindowStaysOnTopHint)
+        # A parented native window is minimized with its owner on Windows.
+        # Keep this window independent; RasterModeControl.dispose closes it
+        # explicitly on shutdown or when changing machine configuration.
+        super().__init__(None, Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint)
         self.state = state
         self.setWindowTitle(f"Raster laser mode — {state.path}")
         self.resize(430, 190)
