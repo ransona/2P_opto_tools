@@ -1,0 +1,160 @@
+"""Confirmed Raster mode state shared by the path dropdown and pop-out."""
+from __future__ import annotations
+
+import threading
+
+from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
+
+
+class RasterModeControl(QObject):
+    changed = pyqtSignal()
+    polled = pyqtSignal(int, object)
+
+    def __init__(self, control, path):
+        super().__init__(control)
+        self.control, self.path = control, path
+        self.mode = None
+        self.error = ""
+        self.confirmed = False
+        self.switching = False
+        self.polling = False
+        self.revision = 0
+        self.dialog = None
+        self.disposed = False
+        self.polled.connect(self._polled)
+        control.raster_result_ready.connect(self.result)
+
+    def request(self, mode):
+        if self.switching or self.disposed:
+            return
+        self.switching = True
+        self.error = ""
+        self.revision += 1
+        self.changed.emit()
+        self.control._spawn_action(self.path, f"set Raster output mode: {mode}",
+            lambda path: self.control._set_raster_output_mode(path, mode))
+
+    def result(self, path, action, result):
+        if self.disposed or path != self.path or not isinstance(result, dict):
+            return
+        if action in {"imaging", "stimulation"}:
+            self.revision += 1
+            self.switching = False
+            if result.get("error"):
+                self.error = str(result["error"])
+                self.changed.emit()
+                return
+        if result.get("outputMode") in {"imaging", "stimulation"}:
+            self.mode = result["outputMode"]
+            self.confirmed = True
+            self.error = ""
+            self.changed.emit()
+
+    def poll(self):
+        if self.disposed or self.polling or self.switching:
+            return
+        self.polling = True
+        revision = self.revision
+
+        def read():
+            try:
+                result = self.control._read_raster_output_mode(self.path)
+            except Exception as exc:
+                result = {"error": str(exc)}
+            self.polled.emit(revision, result)
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def _polled(self, revision, result):
+        self.polling = False
+        if self.disposed or self.switching or revision != self.revision or result is None:
+            return
+        if result.get("error"):
+            self.confirmed = False
+            self.error = str(result["error"])
+            self.changed.emit()
+        else:
+            # Keep a failed-switch explanation visible until the next switch,
+            # rather than erasing it on the next one-second status poll.
+            error = self.error if self.confirmed else ""
+            self.result(self.path, "status", result)
+            if error:
+                self.error = error
+                self.changed.emit()
+
+    def open(self):
+        if self.dialog is None:
+            self.dialog = RasterModeDialog(self)
+        if not self.dialog.isVisible():
+            self.confirmed = False
+            self.error = ""
+            self.changed.emit()
+        self.dialog.show()
+        self.dialog.raise_()
+        self.dialog.activateWindow()
+        self.poll()
+
+    def dispose(self):
+        if self.disposed:
+            return
+        self.disposed = True
+        if self.dialog is not None:
+            self.dialog.close()
+        self.control.raster_result_ready.disconnect(self.result)
+
+
+class RasterModeDialog(QDialog):
+    def __init__(self, state):
+        super().__init__(state.control, Qt.WindowType.WindowStaysOnTopHint)
+        self.state = state
+        self.setWindowTitle(f"Raster laser mode — {state.path}")
+        self.resize(430, 250)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"ScanImage path: {state.path}"))
+        self.mode_label = QLabel()
+        self.mode_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.mode_label.setStyleSheet("font-size: 24px; font-weight: bold;")
+        layout.addWidget(self.mode_label)
+        self.help_label = QLabel()
+        self.help_label.setWordWrap(True)
+        layout.addWidget(self.help_label)
+        self.switch_button = QPushButton()
+        self.switch_button.setMinimumHeight(90)
+        self.switch_button.setStyleSheet("font-size: 22px; font-weight: bold;")
+        self.switch_button.clicked.connect(self.switch)
+        layout.addWidget(self.switch_button)
+        self.error_label = QLabel()
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet("color: #b91c1c;")
+        layout.addWidget(self.error_label)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(state.poll)
+        state.changed.connect(self.refresh)
+        self.refresh()
+
+    def switch(self):
+        if self.state.confirmed and not self.state.switching:
+            self.state.request("imaging" if self.state.mode == "stimulation" else "stimulation")
+
+    def refresh(self):
+        state = self.state
+        self.mode_label.setText("Imaging" if state.mode == "imaging" else
+            "Raster stimulation" if state.mode == "stimulation" else "Checking mode…")
+        self.help_label.setText("Output is continuously HIGH." if state.mode == "imaging" else
+            "Output is normally LOW, controlled by the pattern." if state.mode == "stimulation" else
+            "Reading the current mode from MATLAB…")
+        self.switch_button.setText("Switching…" if state.switching else
+            "Checking mode…" if not state.confirmed else
+            "Switch to Imaging" if state.mode == "stimulation" else "Switch to Raster stimulation")
+        self.switch_button.setEnabled(state.confirmed and not state.switching)
+        self.error_label.setText(state.error)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.timer.start()
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)

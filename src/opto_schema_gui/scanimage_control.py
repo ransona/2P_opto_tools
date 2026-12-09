@@ -65,6 +65,7 @@ from .legacy_matlab_codec import build_ready_message, extract_legacy_command
 from .io import load_schema
 from .raster import RasterDesign, RasterLibrary, opto_duration, raster_command, raster_result
 from .raster_simulation import RasterSimulation
+from .raster_mode import RasterModeControl
 from .raster_protocol import (
     load_raster_calibration_offsets,
     load_raster_trigger_settings,
@@ -1195,6 +1196,21 @@ class ScanImageControlWidget(QWidget):
             return
         self._spawn_action(path_name, "read raster DAQ config", self._read_raster_daq_config)
 
+    def _read_raster_output_mode(self, path_name):
+        """Quiet, nonblocking status read for the visible mode pop-out."""
+        runtime = self._runtimes.get(path_name)
+        if runtime is None or runtime.session is None:
+            raise MatlabSessionError("Connect the ScanImage path to read its laser mode.")
+        if not runtime.lock.acquire(blocking=False):
+            return None
+        try:
+            if runtime.session.simulated:
+                return dict(outputMode=runtime.raster_simulation.state["outputMode"])
+            return raster_result(runtime.session.eval(
+                raster_command("status"), timeout_s=min(5.0, runtime.path_config.command_timeout_s)))
+        finally:
+            runtime.lock.release()
+
     def _read_raster_daq_config(self, path_name: str) -> None:
         result = self.run_raster(path_name, "status")
         self.raster_daq_status_ready.emit(path_name, result)
@@ -2208,6 +2224,7 @@ class ScanImageControlWidget(QWidget):
         self._runtimes: dict[str, PathRuntime] = {}
         self._raster_calibration_timing: dict[str, dict[str, object]] = {}
         self._path_tabs: dict[str, PathTabWidgets] = {}
+        self._raster_mode_controls: dict[str, RasterModeControl] = {}
         self._connect_dialogs: dict[str, MatlabConnectDialog] = {}
         self._update_progress_dialog: UpdateProgressDialog | None = None
         self._update_in_progress = False
@@ -4209,6 +4226,9 @@ class ScanImageControlWidget(QWidget):
         dialog.exec()
 
     def shutdown(self) -> None:
+        for state in self._raster_mode_controls.values():
+            state.dispose()
+        self._raster_mode_controls.clear()
         self._stop_resource_monitor()
         for path_name in list(self._runtimes):
             try:
@@ -4679,6 +4699,9 @@ class ScanImageControlWidget(QWidget):
             QTimer.singleShot(0, self._prompt_startup_reconnect_if_available)
 
     def _rebuild_path_tabs(self) -> None:
+        for state in self._raster_mode_controls.values():
+            state.dispose()
+        self._raster_mode_controls.clear()
         self.path_tabs.clear()
         self._path_tabs = {}
         if self.machine_config is None:
@@ -5028,6 +5051,8 @@ class ScanImageControlWidget(QWidget):
         layout.addWidget(buttons_box)
 
         if runtime.path_config.raster_enabled:
+            state = RasterModeControl(self, path_name)
+            self._raster_mode_controls[path_name] = state
             mode_box = QGroupBox("Raster laser output mode")
             mode_layout = QHBoxLayout(mode_box)
             mode_layout.addWidget(QLabel("Mode"))
@@ -5038,32 +5063,31 @@ class ScanImageControlWidget(QWidget):
             mode_help = QLabel("Switch to Imaging before using the Raster laser for imaging.")
             mode_help.setWordWrap(True)
             mode_layout.addWidget(mode_help, 1)
+            popout = QPushButton("Open mode switch")
+            popout.clicked.connect(lambda _: state.open())
+            mode_layout.addWidget(popout)
             layout.addWidget(mode_box)
 
-            def update_mode_feedback(result_path, action, result, name=path_name, label=mode_help):
-                if result_path != name or action not in {"imaging", "stimulation"}:
-                    return
-                if isinstance(result, dict) and result.get("error"):
-                    label.setText(f"Mode change failed: {result['error']}")
-                    return
-                if action == "imaging":
-                    label.setText("Imaging mode active — output is continuously HIGH.")
-                else:
-                    label.setText("Raster stimulation mode active — output is LOW until pattern playback.")
+            def update_mode_feedback():
+                mode_combo.setEnabled(not state.switching)
+                if state.mode:
+                    mode_combo.blockSignals(True)
+                    mode_combo.setCurrentIndex(mode_combo.findData(state.mode))
+                    mode_combo.blockSignals(False)
+                if state.switching:
+                    mode_help.setText("Applying mode…")
+                elif state.error:
+                    mode_help.setText(f"Mode change/status failed: {state.error}")
+                elif state.mode == "imaging":
+                    mode_help.setText("Imaging mode active — output is continuously HIGH.")
+                elif state.mode == "stimulation":
+                    mode_help.setText("Raster stimulation mode active — output is LOW until pattern playback.")
 
-            self.raster_result_ready.connect(update_mode_feedback)
+            state.changed.connect(update_mode_feedback)
 
             def change_raster_mode(index: int, name: str = path_name) -> None:
                 mode = str(mode_combo.itemData(index))
-                mode_help.setText(
-                    "Applying mode…" if mode == "imaging"
-                    else "Applying pattern-controlled Raster stimulation mode…"
-                )
-                self._spawn_action(
-                    name,
-                    f"set Raster output mode: {mode}",
-                    lambda path: self._set_raster_output_mode(path, mode),
-                )
+                state.request(mode)
 
             mode_combo.currentIndexChanged.connect(change_raster_mode)
 

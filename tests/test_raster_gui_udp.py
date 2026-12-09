@@ -241,6 +241,91 @@ def test_force_reset_button_during_grab(gui):
     assert "optoRasterCommand('reset_force'" in raster_command("reset_force")
 
 
+def test_raster_mode_popout_confirms_syncs_and_leaves_mode_on_close(gui, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QComboBox, QPushButton
+
+    app, control, widget, path, calls = gui
+    control.run_raster("Raster", "capture")
+    control._rebuild_path_tabs()
+    state = control._raster_mode_controls["Raster"]
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if predicate():
+                return
+            time.sleep(.005)
+        raise AssertionError("Mode UI did not settle")
+
+    buttons = control._path_tabs["Raster"].tab.findChildren(QPushButton)
+    next(b for b in buttons if b.text() == "Open mode switch").click()
+    dialog = state.dialog
+    assert dialog.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+    wait_for(lambda: state.confirmed)
+    assert state.mode == "stimulation"
+    assert all(call[0][1] == "capture" for call in calls)
+    state.open()
+    assert state.dialog is dialog
+    dialog.switch_button.click()
+    assert state.switching and not dialog.switch_button.isEnabled()
+    wait_for(lambda: not state.switching)
+    assert state.mode == "imaging"
+    combo = next(c for c in control._path_tabs["Raster"].tab.findChildren(QComboBox)
+                 if c.findData("stimulation") >= 0)
+    assert combo.currentData() == "imaging"
+    assert "continuously HIGH" in dialog.help_label.text()
+    combo.setCurrentIndex(combo.findData("stimulation"))
+    wait_for(lambda: not state.switching)
+    assert state.mode == "stimulation"
+    # Changes from other controls are also reflected by the shared result signal.
+    control.run_raster("Raster", "imaging")
+    assert state.mode == "imaging" and combo.currentData() == "imaging"
+
+    def reject(name, mode):
+        control.raster_result_ready.emit(name, mode, {"error": "Stop the prepared stimulation first"})
+
+    monkeypatch.setattr(control, "_set_raster_output_mode", reject)
+    dialog.switch_button.click()
+    wait_for(lambda: not state.switching)
+    assert state.mode == "imaging" and combo.currentData() == "imaging"
+    assert "Stop the prepared" in dialog.error_label.text()
+    state.poll()
+    wait_for(lambda: not state.polling)
+    assert "Stop the prepared" in dialog.error_label.text()
+    count = len(calls)
+    dialog.close()
+    assert not dialog.timer.isActive()
+    assert state.mode == "imaging" and len(calls) == count
+    state.open()
+    wait_for(lambda: state.confirmed)
+    assert state.dialog is dialog and state.mode == "imaging"
+
+
+def test_raster_mode_poll_skips_busy_matlab_and_stale_results(gui):
+    app, control, widget, path, calls = gui
+    control.run_raster("Raster", "capture")
+    control._rebuild_path_tabs()
+    state = control._raster_mode_controls["Raster"]
+    runtime = control._runtimes["Raster"]
+    with runtime.lock:
+        assert control._read_raster_output_mode("Raster") is None
+    state.result("Raster", "imaging", {"outputMode": "imaging"})
+    state._polled(state.revision - 1, {"outputMode": "stimulation"})
+    assert state.mode == "imaging"
+    state._polled(state.revision, {"error": "MATLAB disconnected"})
+    assert not state.confirmed and "disconnected" in state.error
+    state.dialog = None
+    state.open()
+    deadline = time.monotonic() + 5
+    while not state.confirmed and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(.005)
+    assert state.confirmed and state.mode == "stimulation"
+    assert state.dialog.switch_button.isEnabled()
+
+
 def test_hand_draw_fill_and_erase_respect_boundary(gui):
     import numpy as np
     from opto_schema_gui.raster_widget import HandDrawDialog
