@@ -110,9 +110,12 @@ for volumeIdx = 1:options.everyNthVolume:recordVolumes
     % A negative electrical offset must not illuminate the preceding skipped
     % volume. Clip each active volume independently, including its first tick.
     first = max(base,base + starts);
-    last = min(base + stops, min(numel(waveform)-1,base + windowTicks));
+    last = min(base + stops, min(numel(waveform),base + windowTicks));
     for k = 1:numel(first)
-        lo = first(k)+1; hi = last(k)+1;
+        % Edges delimit a half-open interval [startTick, stopTick). Sample
+        % index stopTick+1 is already LOW; including it widens every bright
+        % region by one output tick and shrinks its complementary dark region.
+        lo = first(k)+1; hi = last(k);
         if hi >= lo, waveform(lo:hi) = true; end
     end
 end
@@ -155,7 +158,7 @@ timing.aomOpticalDelayS = options.aomOpticalDelayS;
 timing.offGuardS = options.offGuardS;
 timing.linePeriodCorrectionS = options.linePeriodCorrectionS;
 timing.framePeriodCorrectionS = 0;
-timing.waveformVersion = ['resonant-ticks-' pattern '-v1'];
+timing.waveformVersion = ['resonant-ticks-' pattern '-v2-half-open'];
 timing.waveformHighSamples = nnz(waveform);
 timing.waveformLowSamples = numel(waveform)-nnz(waveform);
 timing.windowDurationS = numel(waveform)/tickRate;
