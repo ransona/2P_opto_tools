@@ -52,6 +52,27 @@ def test_playback_interval_uses_hardware_count_not_software_volume_total():
         assert ScanImageControlWidget._raster_calibration_interval(dict(snapshot, **update)) is None
 
 
+@pytest.mark.parametrize("update,reason", [
+    (dict(after=8), "counter changed during read"),
+    (dict(armed=False), "no longer armed"),
+    (dict(completed=True), "already completed"),
+    (dict(samples=0), "greater than zero"),
+    (dict(samples=166320), "too close to volume edge"),
+    (dict(before=1, after=1), "inferred start counter 0 < 1"),
+    (dict(volumeTicks=0), "must both be positive"),
+    (dict(samples=None), "missing/nonfinite numeric fields: samples"),
+])
+def test_playback_interval_logs_rejection_criterion_and_values(update, reason):
+    snapshot = dict(before=7, after=7, samples=167320, expected=332640,
+                    volumeTicks=166320, frameTicks=33264, planes=5,
+                    guardTicks=10000, armed=True, completed=False)
+    messages = []
+    assert ScanImageControlWidget._raster_calibration_interval(
+        dict(snapshot, **update), rejection_log=messages.append) is None
+    assert len(messages) == 1 and reason in messages[0]
+    assert 'before=' in messages[0] and 'samples=' in messages[0]
+
+
 def test_calibration_grab_precedes_prep_and_filters_tiff_interval(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from contextlib import nullcontext
@@ -65,12 +86,15 @@ def test_calibration_grab_precedes_prep_and_filters_tiff_interval(tmp_path, monk
             writer.write(np.zeros((8, 8), dtype=np.int16),
                          description=f'frameNumberAcquisition = {frame}', metadata=None)
     order = []
+    logs = []
     snapshots = iter([
+        dict(before=2, after=3, samples=200, expected=332640, volumeTicks=166320,
+             frameTicks=33264, guardTicks=10000, planes=5, armed=True, completed=False),
         dict(before=3, after=3, samples=1000, expected=332640, volumeTicks=166320,
              frameTicks=33264, guardTicks=10000, planes=5, armed=True, completed=False),
         dict(before=5, after=5, samples=332640, expected=332640, volumeTicks=166320,
              frameTicks=33264, guardTicks=10000, planes=5, armed=False, completed=True)])
-    states = iter(['grab', 'grab', 'idle'])
+    states = iter(['grab', 'grab', 'grab', 'idle'])
     def evaluate(code, **kwargs):
         if 'RASTER_CAL_STATE' in code:
             return ['RASTER_CAL_STATE '+next(states)]
@@ -82,6 +106,7 @@ def test_calibration_grab_precedes_prep_and_filters_tiff_interval(tmp_path, monk
     runtime = SimpleNamespace(session=SimpleNamespace(eval=evaluate), lock=nullcontext(),
                               path_config=SimpleNamespace(hsi_variable='hSI', command_timeout_s=60))
     worker = SimpleNamespace(_ensure_session=lambda _: runtime, _raster_calibration_timing={'Raster': {}},
+        signals=SimpleNamespace(log_message=SimpleNamespace(emit=logs.append)),
         _check_raster_calibration_cancelled=lambda _: None,
         _reset_raster_calibration_counter=lambda _: order.append('reset'),
         _start_raster_calibration_grab=lambda *args: order.append('grab'),
@@ -96,6 +121,8 @@ def test_calibration_grab_precedes_prep_and_filters_tiff_interval(tmp_path, monk
     result = ScanImageControlWidget._acquire_raster_calibration_tif_active(worker, 'Raster', (0, 7.5))
     assert order == ['reset', 'grab', ('prep', (0, 7.5)), 'abort']
     assert result == (str(directory / 'raster_calibration.tif'), 17, 24, 16)
+    assert any('rejected sample 1' in line and 'crossed a volume edge' in line for line in logs)
+    assert any('accepted' in line and '1 rejected sample' in line for line in logs)
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

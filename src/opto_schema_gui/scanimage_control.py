@@ -1573,7 +1573,7 @@ class ScanImageControlWidget(QWidget):
         self.raster_calibration_ready.emit(path_name, {"stage": "grab_started", "lines": lines + grab_lines, "output_dir": output_dir, "stem": stem, "channels": channel_values})
 
     @staticmethod
-    def _raster_calibration_interval(snapshot: dict) -> tuple[int, int] | None:
+    def _raster_calibration_interval(snapshot: dict, rejection_log=None) -> tuple[int, int] | None:
         """Infer playback's first frame from consistent hardware counters.
 
         Reject readings crossing a volume edge or too close to a record edge.
@@ -1581,27 +1581,46 @@ class ScanImageControlWidget(QWidget):
         mode the monitor counts the frame clock starting at frame 1.
         """
         numeric = ("before", "after", "samples", "volumeTicks", "frameTicks", "planes", "expected", "guardTicks")
-        if any(not isinstance(snapshot.get(key), (int, float)) or not math.isfinite(snapshot[key])
-               for key in numeric):
+        def reject(reasons):
+            if rejection_log is not None:
+                fields = " ".join(f"{key}={snapshot.get(key)!r}" for key in (*numeric, "armed", "completed"))
+                rejection_log("; ".join(reasons) + " | " + fields)
             return None
+
+        invalid = [key for key in numeric if not isinstance(snapshot.get(key), (int, float))
+                   or not math.isfinite(snapshot[key])]
+        if invalid:
+            return reject(["missing/nonfinite numeric fields: " + ", ".join(invalid)])
         before, after = snapshot["before"], snapshot["after"]
         samples = snapshot["samples"]
         vt, ft, planes = snapshot["volumeTicks"], snapshot["frameTicks"], snapshot["planes"]
-        if not snapshot["armed"] or snapshot["completed"] or before != after:
-            return None
-        if vt <= 0 or ft <= 0 or not 0 < samples < snapshot["expected"]:
-            return None
+        reasons = []
+        if not snapshot["armed"]:
+            reasons.append("playback is no longer armed")
+        if snapshot["completed"]:
+            reasons.append("playback already completed; no in-playback sample available")
+        if before != after:
+            reasons.append(f"volume counter changed during read ({before:g} -> {after:g}); crossed a volume edge")
+        if vt <= 0 or ft <= 0:
+            reasons.append("volumeTicks and frameTicks must both be positive")
+        if not 0 < samples < snapshot["expected"]:
+            reasons.append("generated samples must be greater than zero and below the expected total")
+        if reasons:
+            return reject(reasons)
         remainder = samples % vt
         if remainder < 64 or remainder > vt - 64:
-            return None
+            return reject([f"sample too close to volume edge: within-volume ticks={remainder:g}; "
+                           f"required 64 <= ticks <= {vt-64:g}"])
         start_count = int(before) - int(samples // vt)
         if start_count < 1:
-            return None
+            return reject([f"inferred start counter {start_count} < 1 "
+                           f"(counter {before:g} minus {int(samples // vt)} elapsed volumes)"])
         first_frame = start_count if planes == 1 else 1 + start_count * int(planes)
         # Skip the initial frame and final partial/guarded frame. Return an
         # inclusive range of complete frames from the known active record.
         last_frame = first_frame + int((snapshot["expected"] - snapshot["guardTicks"]) // ft) - 1
         if last_frame <= first_frame:
+            reject([f"too few complete frames after guard: first={first_frame}, last={last_frame}"])
             raise MatlabSessionError("Calibration record has too few complete frames")
         return first_frame, last_frame
 
@@ -1675,6 +1694,14 @@ class ScanImageControlWidget(QWidget):
         deadline = time.monotonic() + max(60.0, runtime.path_config.command_timeout_s * 4)
         stop_requested = False
         interval = None
+        rejected_samples = 0
+        last_rejection = "none"
+        def log_interval_rejection(reason):
+            nonlocal rejected_samples, last_rejection
+            rejected_samples += 1
+            last_rejection = reason
+            self.signals.log_message.emit(
+                f"[{path_name}] Calibration frame interval — rejected sample {rejected_samples}: {reason}")
         while time.monotonic() < deadline:
             self._check_raster_calibration_cancelled(path_name)
             lines = runtime.session.eval(
@@ -1701,10 +1728,17 @@ class ScanImageControlWidget(QWidget):
                 if snapshot is None:
                     raise MatlabSessionError("No calibration hardware playback status returned")
                 if interval is None:
-                    interval = self._raster_calibration_interval(snapshot)
+                    interval = self._raster_calibration_interval(snapshot, rejection_log=log_interval_rejection)
+                    if interval is not None:
+                        self.signals.log_message.emit(
+                            f"[{path_name}] Calibration frame interval accepted: "
+                            f"frames after {interval[0]} through {interval[1]}; "
+                            f"{rejected_samples} rejected sample(s) before acceptance")
                 if snapshot["completed"]:
                     if interval is None:
-                        raise MatlabSessionError("Could not establish calibration frame interval during playback")
+                        raise MatlabSessionError(
+                            "Could not establish calibration frame interval during playback. "
+                            f"Rejected {rejected_samples} sample(s). Last rejection: {last_rejection}")
                     with runtime.lock:
                         runtime.session.eval(
                             f"if ~strcmpi({hsi}.acqState,'idle'), {hsi}.abort(); end;",
