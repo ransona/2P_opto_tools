@@ -68,6 +68,8 @@ from .raster import RasterDesign, RasterLibrary, opto_duration, raster_command, 
 from .raster_simulation import RasterSimulation
 from .raster_mode import RasterModeControl
 from .raster_phase_fit import ScanImagePhaseFitDialog
+from .scan_phase_records import (cfg_identity, load_record, save_record,
+                                 validate_record, lookup_phases, comparison_text)
 from .raster_protocol import (
     load_raster_calibration_offsets,
     load_raster_trigger_settings,
@@ -1071,6 +1073,7 @@ class ScanImageControlWidget(QWidget):
     raster_calibration_ready = pyqtSignal(str, object)
     raster_phase_offsets_ready = pyqtSignal(str, object)
     raster_phase_fit_ready = pyqtSignal(str, object)
+    raster_phase_record_ready = pyqtSignal(str, object)
     raster_udp_message = pyqtSignal(str, bytes, tuple)
 
     def raster_library(self, path_name):
@@ -1779,9 +1782,18 @@ class ScanImageControlWidget(QWidget):
             tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name, laser_powers)
             self._check_raster_calibration_cancelled(path_name)
             fit = self._analyze_raster_calibration(path_name, tif_path, first_page, last_page, first_frame, publish=False, store=True)
+            self.raster_calibration_ready.emit(path_name, {
+                "stage": "zoom_measured", "zoom": zoom,
+                "detectedOffsetS": fit["firstLineCenterDelayS"],
+                "correctionS": fit["offsetDeltaS"],
+            })
             # PREP again now consumes the saved zoom-specific correction.
             confirm_tif, confirm_page, confirm_last, confirm_first = self._acquire_raster_calibration_tif(path_name, laser_powers)
             confirm_fit = self._analyze_raster_calibration(path_name, confirm_tif, confirm_page, confirm_last, confirm_first, publish=False, store=False)
+            self.raster_calibration_ready.emit(path_name, {
+                "stage": "zoom_confirmed", "zoom": zoom,
+                "detectedOffsetS": confirm_fit["firstLineCenterDelayS"],
+            })
             results.append({"zoom": zoom, "fit": fit, "confirmation": confirm_fit, "tif_path": tif_path, "confirmation_tif": confirm_tif})
         self.raster_calibration_ready.emit(path_name, {"stage": "range_fit", "results": results})
 
@@ -1826,7 +1838,23 @@ class ScanImageControlWidget(QWidget):
         dialog.activateWindow()
         self._raster_daq_dialog = dialog
 
-    def _read_raster_phase_offsets(self, path_name: str) -> None:
+    def _capture_scanimage_phase_offsets(self, path_name, zooms=()):
+        runtime = self._ensure_session(path_name)
+        if runtime.session.simulated:
+            return {"error": "Internal ScanImage phase map unavailable in simulated mode."}
+        expression = "[" + " ".join(str(zoom) for zoom in zooms) + "]"
+        with runtime.lock:
+            lines = runtime.session.eval(
+                f"disp(['RASTER_SCAN_PHASE ' jsonencode(captureRasterPhaseOffsets("
+                f"{runtime.path_config.hsi_variable},{expression}))]);",
+                timeout_s=min(runtime.path_config.command_timeout_s, 10))
+        packet = next((json.loads(line[len("RASTER_SCAN_PHASE "):])
+                       for line in lines if line.startswith("RASTER_SCAN_PHASE ")), None)
+        if packet is None:
+            raise MatlabSessionError("ScanImage did not return its internal phase map")
+        return packet
+
+    def _read_raster_phase_offsets(self, path_name: str, message="") -> None:
         offsets = load_raster_calibration_offsets(self.repo_root)
         rows = []
         for key, value in offsets.items():
@@ -1839,25 +1867,18 @@ class ScanImageControlWidget(QWidget):
         rows.sort()
         internal = {}
         try:
-            runtime = self._ensure_session(path_name)
-            if runtime.session.simulated:
-                internal = {"error": "Internal ScanImage phase map unavailable in simulated mode."}
-            else:
-                zooms = "[" + " ".join(str(zoom) for zoom, _ in rows) + "]"
-                with runtime.lock:
-                    lines = runtime.session.eval(
-                        f"disp(['RASTER_SCAN_PHASE ' jsonencode(captureRasterPhaseOffsets("
-                        f"{runtime.path_config.hsi_variable},{zooms}))]);",
-                        timeout_s=min(runtime.path_config.command_timeout_s, 10),
-                    )
-                packet = next((json.loads(line[len("RASTER_SCAN_PHASE "):])
-                               for line in lines if line.startswith("RASTER_SCAN_PHASE ")), None)
-                if packet is None:
-                    raise MatlabSessionError("ScanImage did not return its internal phase map")
-                internal = packet
+            internal = self._capture_scanimage_phase_offsets(path_name, [zoom for zoom, _ in rows])
         except Exception as exc:
             internal = {"error": str(exc)}
-        self.raster_phase_offsets_ready.emit(path_name, {"internal": internal, "raster": rows})
+        saved, record_error = None, ""
+        if internal.get("configFile"):
+            try:
+                saved = load_record(self._runtimes[path_name].path_config, internal)
+            except Exception as exc:
+                record_error = str(exc)
+        self.raster_phase_offsets_ready.emit(path_name, {
+            "internal": internal, "raster": rows, "saved": saved,
+            "recordError": record_error, "message": message})
 
     def _show_raster_phase_offsets(self, path_name: str, data: object) -> None:
         """Display independent ScanImage and GUI calibration sources together."""
@@ -1874,12 +1895,17 @@ class ScanImageControlWidget(QWidget):
         internal = data["internal"]
         zooms = np.atleast_1d(internal.get("zooms", [])).astype(float)
         phases = np.atleast_1d(internal.get("phaseS", [])).astype(float)
+        saved = data.get("saved")
         if zooms.size:
             upper.plot(zooms, phases * 1e6, "o-", color="tab:blue", label="ScanImage phase map")
         if internal.get("currentZoom") is not None:
             upper.plot([internal["currentZoom"]], [internal["currentPhaseS"] * 1e6],
                        "x", color="tab:red", markersize=9, label="Current ScanImage value")
-        if zooms.size or internal.get("currentZoom") is not None:
+        if saved and internal.get("lookupZooms"):
+            saved_curve = lookup_phases(saved["phase"], internal["lookupVoltages"])
+            upper.plot(np.atleast_1d(internal["lookupZooms"]), np.asarray(saved_curve) * 1e6,
+                       "s--", color="tab:purple", label="GUI saved phase record")
+        if zooms.size or internal.get("currentZoom") is not None or saved:
             upper.legend(loc="best")
         if internal.get("error"):
             upper.text(.5, .5, internal["error"], transform=upper.transAxes,
@@ -1901,6 +1927,46 @@ class ScanImageControlWidget(QWidget):
             axis.grid(True, alpha=.3)
         canvas.draw_idle()
         layout.addWidget(canvas, 1)
+        config_label = QLabel("ScanImage CFG: " + str(internal.get("configFile") or "not available"))
+        config_label.setWordWrap(True)
+        layout.addWidget(config_label)
+        comparison = QPlainTextEdit()
+        comparison.setReadOnly(True)
+        comparison.setMaximumHeight(140)
+        comparison.setPlainText(comparison_text(saved, internal) if saved else
+            data.get("recordError") or "No GUI phase record saved for this rig/configuration and ScanImage CFG.")
+        layout.addWidget(comparison)
+        record_buttons = QHBoxLayout()
+        save_phase = QPushButton("Save current scan phase to GUI config")
+        restore_phase = QPushButton("Use GUI scan phase in ScanImage")
+        save_phase.setEnabled(bool(internal.get("configFile") and internal.get("mapVoltages")))
+        restore_phase.setEnabled(saved is not None)
+        record_buttons.addWidget(save_phase)
+        record_buttons.addWidget(restore_phase)
+        layout.addLayout(record_buttons)
+        record_feedback = QLabel(data.get("message", ""))
+        record_feedback.setWordWrap(True)
+        layout.addWidget(record_feedback)
+        def record_action(action):
+            if action == "restore":
+                answer = QMessageBox.question(dialog, "Restore GUI scan-phase record",
+                    "Replace ScanImage's complete internal phase table and lookup mode with this GUI record? "
+                    "The old table will be backed up. The loaded CFG file's other settings will not be saved.")
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+            save_phase.setEnabled(False)
+            restore_phase.setEnabled(False)
+            record_feedback.setText("Saving phase record…" if action == "save" else "Restoring phase record…")
+            self._spawn_action(path_name, f"{action} GUI scan-phase record",
+                lambda name: self._raster_phase_record_action(name, action, internal, saved))
+        save_phase.clicked.connect(lambda: record_action("save"))
+        restore_phase.clicked.connect(lambda: record_action("restore"))
+        def record_result(name, result):
+            if name == path_name and result.get("error"):
+                record_feedback.setText(result["error"])
+                save_phase.setEnabled(bool(internal.get("configFile") and internal.get("mapVoltages")))
+                restore_phase.setEnabled(saved is not None)
+        self.raster_phase_record_ready.connect(record_result)
         fit = QPushButton("Linear fit → ScanImage phase map…")
         fit.setEnabled(bool(np.any(internal.get("recorded", []))) and not internal.get("error"))
         fit.clicked.connect(lambda: self._open_scanimage_phase_fit(path_name, internal))
@@ -1912,6 +1978,38 @@ class ScanImageControlWidget(QWidget):
         dialog.raise_()
         dialog.activateWindow()
         self._raster_phase_offsets_dialog = dialog
+
+    def _raster_phase_record_action(self, path_name, action, displayed, record):
+        try:
+            runtime = self._ensure_session(path_name)
+            if runtime.session.simulated:
+                raise MatlabSessionError("Scan-phase records require a real ScanImage configuration")
+            if action == "save":
+                current = self._capture_scanimage_phase_offsets(path_name)
+                if cfg_identity(current.get("configFile")) != cfg_identity(displayed.get("configFile")):
+                    raise MatlabSessionError("Loaded ScanImage CFG changed; reopen the phase plot")
+                target = save_record(runtime.path_config, current)
+                message = f"GUI scan-phase record saved to {target}"
+            elif action == "restore":
+                phase = validate_record(record, runtime.path_config, displayed)
+                payload = matlab_string(json.dumps(dict(saved=phase, expected=displayed), allow_nan=False))
+                with runtime.lock:
+                    lines = runtime.session.eval(
+                        f"disp(['RASTER_PHASE_RECORD ' jsonencode(restoreRasterPhaseRecord("
+                        f"{runtime.path_config.hsi_variable},jsondecode({payload})))]);",
+                        timeout_s=runtime.path_config.command_timeout_s)
+                result = next((json.loads(line[len("RASTER_PHASE_RECORD "):])
+                               for line in lines if line.startswith("RASTER_PHASE_RECORD ")), None)
+                if result is None:
+                    raise MatlabSessionError("Phase restoration was not confirmed; refresh before retrying")
+                message = f"GUI phase record applied and saved in ScanImage. Previous table backup: {result['backupPath']}"
+            else:
+                raise ValueError("Unknown scan-phase record action")
+            self.raster_phase_record_ready.emit(path_name, {"message": message})
+            self._read_raster_phase_offsets(path_name, message)
+        except Exception as exc:
+            self.raster_phase_record_ready.emit(path_name, {"error": str(exc)})
+            raise
 
     def _open_scanimage_phase_fit(self, path_name, internal):
         existing = getattr(self, "_raster_phase_fit_dialog", None)
@@ -2178,6 +2276,11 @@ class ScanImageControlWidget(QWidget):
         if not isinstance(result, dict):
             return str(result)
         stage = result.get("stage", "update")
+        if stage == "zoom_measured":
+            return (f"Zoom {result['zoom']:g}: detected offset {result['detectedOffsetS']*1e6:+.3f} µs; "
+                    f"additional correction {result['correctionS']*1e6:+.3f} µs. Acquiring confirmation…")
+        if stage == "zoom_confirmed":
+            return f"Zoom {result['zoom']:g}: confirmation residual offset {result['detectedOffsetS']*1e6:+.3f} µs."
         if stage in {"workflow_started", "workflow_finished", "workflow_aborted", "abort_requested"}:
             return {
                 "workflow_started": "Calibration started.",
@@ -2191,7 +2294,9 @@ class ScanImageControlWidget(QWidget):
                 zoom = status.get("calibrationZoom", "?")
                 duration = float(status.get("stimDurationS", 0) or 0)
                 phase = float(status.get("scanPhaseCorrectionS", 0) or 0) * 1e6
-                return f"Center strip prepared and armed — zoom={zoom}, duration={duration:g}s, phase={phase:+.3f} µs"
+                offset = float(status.get("frameStartOffsetS", 0) or 0) * 1e6
+                return (f"Center strip prepared and armed — zoom={zoom}, duration={duration:g}s, "
+                        f"pattern offset={offset:+.3f} µs, added scan phase={phase:+.3f} µs")
             return "Center strip prepared and armed"
         if stage == "grab_started":
             channels = ",".join(map(str, result.get("channels", [])))

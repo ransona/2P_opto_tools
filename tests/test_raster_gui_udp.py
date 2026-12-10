@@ -395,6 +395,47 @@ def test_scanimage_phase_fit_previews_before_applying(gui, monkeypatch):
     dialog.close()
 
 
+def test_gui_phase_record_save_restore_and_overlay(gui, monkeypatch):
+    from contextlib import nullcontext
+    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+    from opto_schema_gui.scan_phase_records import load_record
+    app, control, widget, path, calls = gui
+    internal = dict(configFile=r'C:\SI\five.cfg', scannerName='ResScanner', scannerClass='ResScan',
+        sampleRateHz=80e6, mode='Nearest Neighbor', mapVoltages=[1, 2], mapPhaseS=[-1e-6, -2e-6],
+        zooms=[1, 2], phaseS=[-2e-6, -1e-6], lookupZooms=[1, 2], lookupVoltages=[2, 1],
+        currentZoom=2, currentPhaseS=-1e-6)
+    messages = []
+    commands = []
+    def evaluate(command, **kwargs):
+        commands.append(command)
+        return ['RASTER_PHASE_RECORD {"backupPath":"mock-backup.mat","entryCount":2}']
+    fake = SimpleNamespace(session=SimpleNamespace(simulated=False, eval=evaluate),
+        lock=nullcontext(), path_config=path)
+    monkeypatch.setattr(control, '_ensure_session', lambda _: fake)
+    monkeypatch.setattr(control, '_capture_scanimage_phase_offsets', lambda *args: internal)
+    monkeypatch.setattr(control, '_read_raster_phase_offsets', lambda name, message='': messages.append(message))
+    control._raster_phase_record_action('Raster', 'save', internal, None)
+    record = load_record(path, internal)
+    assert record is not None and not commands
+    control._show_raster_phase_offsets('Raster', dict(internal=internal, raster=[], saved=record))
+    dialog = control._raster_phase_offsets_dialog
+    upper = dialog.findChild(FigureCanvasQTAgg).figure.axes[0]
+    assert any(line.get_label() == 'GUI saved phase record' for line in upper.lines)
+    control._raster_phase_record_action('Raster', 'restore', internal, record)
+    assert 'restoreRasterPhaseRecord' in commands[-1]
+    assert 'cfgSaveConfig' not in commands[-1]
+    assert 'mock-backup.mat' in messages[-1]
+    dialog.close()
+
+
+def test_calibration_offset_feedback_is_immediate_and_in_microseconds():
+    fmt = ScanImageControlWidget._format_raster_calibration_feedback
+    measured = fmt(dict(stage='zoom_measured', zoom=4, detectedOffsetS=2e-6, correctionS=-2e-6))
+    assert 'Zoom 4' in measured and '+2.000 µs' in measured and '-2.000 µs' in measured
+    confirmed = fmt(dict(stage='zoom_confirmed', zoom=4, detectedOffsetS=.15e-6))
+    assert 'residual' in confirmed and '+0.150 µs' in confirmed
+
+
 def test_calibration_power_prompt_and_prepared_pattern(gui, monkeypatch):
     from PyQt6.QtWidgets import QInputDialog
     app, control, widget, path, calls = gui

@@ -21,7 +21,24 @@ The existing bvGUI opto_2p and Arduino opto MAT feature definitions are unchange
 and the ten existing opto/SLM helper methods match their original implementation.
 Only the separate opto_raster feature was updated.
 
-## Schema v2
+## Config-specific ScanImage phase records
+
+The phase-offset window can save the current internal ScanImage phase table to
+`<selected rig configuration>/<path>/scan_phase_records/<CFG-path hash>.json`.
+Records are isolated by rig, GUI configuration, path, and loaded ScanImage CFG
+filename. Re-saving archives the previous JSON record. The upper plot overlays
+the matching GUI record; the comparison table lists native voltage keys and
+differences in microseconds. The lower Raster-pattern calibration stays separate.
+
+"Use GUI scan phase in ScanImage" replaces the internal phase table and its
+lookup mode, refreshes the current phase, and persists the table with ScanImage's
+calibration API. It requires idle acquisition and stopped raster stimulation,
+checks that the CFG/scanner/clock and compared live table still match, and
+backs up the previous table under `V:\temp\raster_scan_calib\scanphase_backups`.
+It does not save other current settings into the loaded `.cfg` file and is never
+applied automatically on GUI startup.
+
+## Schema v2 details
 
 Each pattern's `design` also accepts optional `laser1_power_pct` and
 `laser2_power_pct` (0–100 percent, using ScanImage beam indices 1 and 2).
