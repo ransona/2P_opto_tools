@@ -451,6 +451,29 @@ def test_calibration_power_prompt_and_prepared_pattern(gui, monkeypatch):
     assert control._prompt_calibration_laser_powers(control) is None
 
 
+def test_calibration_reports_scanimage_power_readback(gui, monkeypatch):
+    from contextlib import nullcontext
+    app, control, widget, path, calls = gui
+    scan = dict(scanZoomFactor=2, frameStartOffsetS=-8e-6, clockPhaseCorrection={})
+    def evaluate(command, **kwargs):
+        if 'RASTER_CAL_TIMING' in command:
+            assert 'hSI.hBeams.powers' in command
+            return ['RASTER_CAL_TIMING ' + json.dumps(scan), 'RASTER_CAL_POWER [0.1,8]']
+        if 'RASTER_CAL_SCAN' in command:
+            return ['RASTER_CAL_SCAN ' + json.dumps(scan)]
+        return []
+    runtime = SimpleNamespace(session=SimpleNamespace(simulated=False, eval=evaluate),
+                             lock=nullcontext(), path_config=path)
+    monkeypatch.setattr(control, '_ensure_session', lambda _: runtime)
+    monkeypatch.setattr(control, 'run_raster', lambda *args: dict(frameStartOffsetS=-8e-6, stimDurationS=5))
+    control._prepare_raster_calibration('Raster', (0, 8))
+    timing = control._raster_calibration_timing['Raster']
+    assert timing['calibrationLaserPowersPct'] == [0, 8]
+    assert timing['actualLaserPowersPct'] == [.1, 8]
+    feedback = control._format_raster_calibration_feedback(dict(stage='prepared', status=timing))
+    assert 'requested powers=[0, 8]%' in feedback and 'readback=[0.1, 8.0]%' in feedback
+
+
 def test_abort_calibration_button_cancels_and_reenables_controls(gui):
     from PyQt6.QtWidgets import QPushButton
     from opto_schema_gui.matlab_bridge import MatlabSessionCancelled

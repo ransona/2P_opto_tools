@@ -1315,13 +1315,21 @@ class ScanImageControlWidget(QWidget):
         result = dict(result)
         if not runtime.session.simulated:
             lines = runtime.session.eval(
-                "disp(['RASTER_CAL_TIMING ' jsonencode(photoStimVolumeController.timing)]);",
+                "disp(['RASTER_CAL_TIMING ' jsonencode(photoStimVolumeController.timing)]); "
+                f"disp(['RASTER_CAL_POWER ' jsonencode({runtime.path_config.hsi_variable}.hBeams.powers)]);",
                 timeout_s=runtime.path_config.command_timeout_s,
             )
             scan = next((json.loads(line[len('RASTER_CAL_TIMING '):])
                          for line in lines if line.startswith('RASTER_CAL_TIMING ')), {})
             if not scan or "clockPhaseCorrection" not in scan:
                 raise MatlabSessionError("Calibration playback did not use a verified phase-corrected clock")
+            actual_powers = next((json.loads(line[len('RASTER_CAL_POWER '):])
+                                  for line in lines if line.startswith('RASTER_CAL_POWER ')), None)
+            if actual_powers is not None:
+                result["actualLaserPowersPct"] = np.atleast_1d(actual_powers).tolist()
+                self.signals.log_message.emit(
+                    f"[{path_name}] Calibration laser power: requested={[power1, power2]}%, "
+                    f"ScanImage readback={result['actualLaserPowersPct']}%")
         result["calibrationZoom"] = scan.get("scanZoomFactor", "unknown")
         applied_offset = scan.get("frameStartOffsetS", result.get("frameStartOffsetS"))
         if runtime.session.simulated:
@@ -1693,15 +1701,21 @@ class ScanImageControlWidget(QWidget):
             return acquisition
         finally:
             with runtime.lock:
-                runtime.session.eval(
+                restore_lines = runtime.session.eval(
                     "global photoStimVolumeController; photoStimVolumeController.stop(); "
                     f"if ~strcmpi({hsi}.acqState,'idle'), {hsi}.abort(); end; "
                     f"{hsi}.hChannels.loggingEnable=optoRasterCalRestoreState.logging; "
                     f"{hsi}.hChannels.channelSave=optoRasterCalRestoreState.channels; "
                     f"{hsi}.hScan2D.logFilePath=optoRasterCalRestoreState.path; "
                     f"{hsi}.hScan2D.logFileStem=optoRasterCalRestoreState.stem; "
-                    f"{hsi}.hStackManager.numVolumes=optoRasterCalRestoreState.volumes;",
+                    f"{hsi}.hStackManager.numVolumes=optoRasterCalRestoreState.volumes; "
+                    f"disp(['RASTER_CAL_RESTORED_POWER ' jsonencode({hsi}.hBeams.powers)]);",
                     timeout_s=runtime.path_config.command_timeout_s)
+            for line in restore_lines or []:
+                if line.startswith("RASTER_CAL_RESTORED_POWER "):
+                    self.signals.log_message.emit(
+                        f"[{path_name}] Calibration finished: restored ScanImage laser powers "
+                        f"{line[len('RASTER_CAL_RESTORED_POWER '):]}%")
 
     def _acquire_raster_calibration_tif_active(self, path_name: str, laser_powers=None) -> tuple[str, int, int, int]:
         """Start Grab, correct electrical phase, then play and isolate the strip."""
@@ -2357,8 +2371,12 @@ class ScanImageControlWidget(QWidget):
                 duration = float(status.get("stimDurationS", 0) or 0)
                 phase = float(status.get("scanPhaseCorrectionS", 0) or 0) * 1e6
                 offset = float(status.get("frameStartOffsetS", 0) or 0) * 1e6
+                power = (f", requested powers={status['calibrationLaserPowersPct']}%"
+                         if "calibrationLaserPowersPct" in status else "")
+                if "actualLaserPowersPct" in status:
+                    power += f", ScanImage readback={status['actualLaserPowersPct']}%"
                 return (f"Center strip prepared and armed — zoom={zoom}, duration={duration:g}s, "
-                        f"pattern offset={offset:+.3f} µs, added scan phase={phase:+.3f} µs")
+                        f"pattern offset={offset:+.3f} µs, added scan phase={phase:+.3f} µs{power}")
             return "Center strip prepared and armed"
         if stage == "grab_started":
             channels = ",".join(map(str, result.get("channels", [])))
