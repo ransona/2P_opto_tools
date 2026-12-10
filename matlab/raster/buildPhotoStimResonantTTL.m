@@ -51,8 +51,9 @@ offGuardTicks = round(options.offGuardS*tickRate);
 aomDelayTicks = round(options.aomOpticalDelayS*tickRate);
 assert(offGuardTicks + aomDelayTicks < volumeTicks, ...
     'The guard and AOM delay must fit within one volume.');
-scanOffsetTicks = round((timing.triggerHoldOff/timing.stateMachineLoopRate + ...
-    options.frameStartOffsetS - options.aomOpticalDelayS)*tickRate);
+scanOffsetExactTicks = (timing.triggerHoldOff/timing.stateMachineLoopRate + ...
+    options.frameStartOffsetS - options.aomOpticalDelayS)*tickRate;
+scanOffsetTicks = round(scanOffsetExactTicks); % legacy diagnostic field only
 leadingFrames = mod(1-options.triggerSlot,timing.framesPerVolume);
 leadingTicks = leadingFrames*frameTicks;
 windowTicks = volumeTicks - offGuardTicks - aomDelayTicks;
@@ -61,8 +62,9 @@ binCounts = double(timing.acquisitionMask(:));
 assert(numel(binCounts) == timing.pixelsPerLine && all(isfinite(binCounts) & binCounts >= 0), ...
     'ScanImage acquisition pixel mask is unavailable.');
 pixelEdgesS = [0;cumsum(binCounts)] / timing.sampleRateAcq;
-pixelEdgesTicks = round(pixelEdgesS*tickRate);
-assert(pixelEdgesTicks(end) <= lineTicks, ...
+pixelEdgesExactTicks = pixelEdgesS*tickRate;
+pixelEdgesTicks = round(pixelEdgesExactTicks); % legacy diagnostic field only
+assert(pixelEdgesExactTicks(end) <= lineTicks, ...
     'Acquisition pixel timing exceeds the resonant half-line.');
 
 starts = zeros(0,1); stops = zeros(0,1);
@@ -87,15 +89,18 @@ for frameIdx = 1:timing.framesPerVolume
                 1,timing.pixelsPerLine);
         end
         reverseLine = timing.bidirectional && xor(timing.reverseLineRead,~mod(lineIdx,2));
-        edges = pixelEdgesTicks;
+        edges = pixelEdgesExactTicks;
         if reverseLine
             lineMask = fliplr(lineMask);
-            edges = pixelEdgesTicks(end)-flipud(pixelEdgesTicks);
+            edges = pixelEdgesExactTicks(end)-flipud(pixelEdgesExactTicks);
         end
         trans = diff([false lineMask false]);
-        lineStart = (frameIdx-1)*frameTicks + (lineIdx-1)*lineTicks + scanOffsetTicks;
-        starts = [starts; lineStart + edges(trans > 0)]; %#ok<AGROW>
-        stops = [stops; lineStart + edges(trans < 0)]; %#ok<AGROW>
+        lineStart = (frameIdx-1)*frameTicks + (lineIdx-1)*lineTicks + scanOffsetExactTicks;
+        % Compose offset, scan direction and pixel timing before quantizing.
+        % Separate rounding discards fractional calibration corrections and
+        % makes reversed edges depend on the rounded image-window duration.
+        starts = [starts; round(lineStart + edges(trans > 0))]; %#ok<AGROW>
+        stops = [stops; round(lineStart + edges(trans < 0))]; %#ok<AGROW>
     end
 end
 if strcmp(pattern,'constant_high_test')
@@ -145,6 +150,7 @@ timing.volumeTicks = volumeTicks;
 timing.offGuardTicks = offGuardTicks;
 timing.aomDelayTicks = aomDelayTicks;
 timing.scanOffsetTicks = scanOffsetTicks;
+timing.scanOffsetExactTicks = scanOffsetExactTicks;
 timing.windowTicks = windowTicks;
 timing.leadingFrames = leadingFrames;
 timing.leadingTicks = leadingTicks;
@@ -158,7 +164,7 @@ timing.aomOpticalDelayS = options.aomOpticalDelayS;
 timing.offGuardS = options.offGuardS;
 timing.linePeriodCorrectionS = options.linePeriodCorrectionS;
 timing.framePeriodCorrectionS = 0;
-timing.waveformVersion = ['resonant-ticks-' pattern '-v2-half-open'];
+timing.waveformVersion = ['resonant-ticks-' pattern '-v3-compose-then-round'];
 timing.waveformHighSamples = nnz(waveform);
 timing.waveformLowSamples = numel(waveform)-nnz(waveform);
 timing.windowDurationS = numel(waveform)/tickRate;

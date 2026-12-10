@@ -35,4 +35,29 @@ tiny=false(512,512); tiny(1,1)=true;
 [wave,~]=buildPhotoStimResonantTTL(t,struct('pattern','custom','customMask',tiny, ...
     'aomOpticalDelayS',0,'offGuardS',0));
 assert(~any(wave),'Zero-duration quantized pulse unexpectedly illuminates a tick.');
+% Quantize the final absolute edge, after adding the fractional offset and
+% reversing continuous acquisition timing. Rounding components first can
+% move a reverse-line boundary by a complete output tick.
+t.acquisitionMask=7+mod((1:512)',5);
+bar=false(512,512); bar(:,201:300)=true;
+exactEdges=[0;cumsum(t.acquisitionMask)]/t.sampleRateAcq*t.resonantTimebaseRateHz;
+for reverse=[false true]
+    t.reverseLineRead=reverse;
+    for offsetTicks=[-1.487 -.49 .25 .49 .75]
+        [wave,meta]=buildPhotoStimResonantTTL(t,struct('pattern','custom','customMask',bar, ...
+            'frameStartOffsetS',offsetTicks/t.resonantTimebaseRateHz, ...
+            'aomOpticalDelayS',0,'offGuardS',0));
+        for line=1:2
+            edgePair=exactEdges([201 301]);
+            if xor(reverse,mod(line,2)==0)
+                edgePair=exactEdges(end)-flipud(edgePair);
+            end
+            absolute=round((line-1)*63+offsetTicks+edgePair);
+            expectedIndices=(absolute(1)+1:absolute(2))';
+            actualIndices=find(wave((line-1)*63+(1:63)))+(line-1)*63;
+            assert(isequal(actualIndices,expectedIndices), ...
+                'Fractional offset or reverse-line timing was rounded before composing the final edge.');
+        end
+    end
+end
 disp('OFFLINE CHECKER WIDTH TESTS PASS');
