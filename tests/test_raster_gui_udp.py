@@ -362,6 +362,39 @@ def test_combined_phase_plot_keeps_scanimage_and_raster_sources_separate(gui):
     control._raster_daq_dialog.close()
 
 
+def test_scanimage_phase_fit_previews_before_applying(gui, monkeypatch):
+    from opto_schema_gui.raster_phase_fit import ScanImagePhaseFitDialog
+    app, control, widget, path, calls = gui
+    internal = dict(zooms=[1, 2, 3], phaseS=[-1e-6, -2e-6, -3e-6],
+                    recorded=[True, True, True], sampleRateHz=80e6)
+    dialog = ScanImagePhaseFitDialog(control, "Raster", internal)
+    requests = []
+
+    def apply(path, request):
+        requests.append(request)
+        control.raster_phase_fit_ready.emit(path, {"backupPath": "mock-backup.mat"})
+
+    monkeypatch.setattr(control, "_apply_scanimage_phase_fit", apply)
+    assert not dialog.apply_button.isEnabled()
+    dialog.ranges[2].setValue(6)
+    dialog.ranges[3].setValue(8)
+    dialog.preview()
+    assert not requests
+    assert dialog.apply_button.isEnabled()
+    assert "Zoom 8: -8.0000" in dialog.output.toPlainText()
+    dialog.ranges[3].setValue(9)
+    assert not dialog.apply_button.isEnabled()
+    dialog.preview()
+    dialog.apply_button.click()
+    deadline = time.monotonic() + 5
+    while dialog.busy and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(.005)
+    assert not dialog.busy and requests[0]["zooms"] == [6, 7, 8, 9]
+    assert "mock-backup.mat" in dialog.output.toPlainText()
+    dialog.close()
+
+
 def test_hand_draw_fill_and_erase_respect_boundary(gui):
     import numpy as np
     from opto_schema_gui.raster_widget import HandDrawDialog

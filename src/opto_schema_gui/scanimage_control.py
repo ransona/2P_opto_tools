@@ -66,6 +66,7 @@ from .io import load_schema
 from .raster import RasterDesign, RasterLibrary, opto_duration, raster_command, raster_result
 from .raster_simulation import RasterSimulation
 from .raster_mode import RasterModeControl
+from .raster_phase_fit import ScanImagePhaseFitDialog
 from .raster_protocol import (
     load_raster_calibration_offsets,
     load_raster_trigger_settings,
@@ -1068,6 +1069,7 @@ class ScanImageControlWidget(QWidget):
     raster_daq_status_ready = pyqtSignal(str, object)
     raster_calibration_ready = pyqtSignal(str, object)
     raster_phase_offsets_ready = pyqtSignal(str, object)
+    raster_phase_fit_ready = pyqtSignal(str, object)
     raster_udp_message = pyqtSignal(str, bytes, tuple)
 
     def raster_library(self, path_name):
@@ -1781,6 +1783,9 @@ class ScanImageControlWidget(QWidget):
 
     def _show_raster_phase_offsets(self, path_name: str, data: object) -> None:
         """Display independent ScanImage and GUI calibration sources together."""
+        existing = getattr(self, "_raster_phase_offsets_dialog", None)
+        if existing is not None:
+            existing.close()
         dialog = QDialog(self)
         dialog.setWindowTitle(f"Phase offsets — {path_name}")
         dialog.resize(850, 740)
@@ -1818,6 +1823,10 @@ class ScanImageControlWidget(QWidget):
             axis.grid(True, alpha=.3)
         canvas.draw_idle()
         layout.addWidget(canvas, 1)
+        fit = QPushButton("Linear fit → ScanImage phase map…")
+        fit.setEnabled(bool(np.any(internal.get("recorded", []))) and not internal.get("error"))
+        fit.clicked.connect(lambda: self._open_scanimage_phase_fit(path_name, internal))
+        layout.addWidget(fit)
         close = QPushButton("Close")
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
@@ -1825,6 +1834,37 @@ class ScanImageControlWidget(QWidget):
         dialog.raise_()
         dialog.activateWindow()
         self._raster_phase_offsets_dialog = dialog
+
+    def _open_scanimage_phase_fit(self, path_name, internal):
+        existing = getattr(self, "_raster_phase_fit_dialog", None)
+        if existing is not None and existing.path == path_name and (existing.isVisible() or existing.busy):
+            existing.show()
+            existing.raise_()
+            return
+        dialog = ScanImagePhaseFitDialog(self, path_name, internal)
+        dialog.show()
+        self._raster_phase_fit_dialog = dialog
+
+    def _apply_scanimage_phase_fit(self, path_name, request):
+        try:
+            runtime = self._ensure_session(path_name)
+            if runtime.session.simulated:
+                raise MatlabSessionError("Internal ScanImage phase fitting requires a real MATLAB session")
+            payload = matlab_string(json.dumps(request, allow_nan=False))
+            with runtime.lock:
+                lines = runtime.session.eval(
+                    f"disp(['RASTER_PHASE_FIT ' jsonencode(applyRasterPhaseFit("
+                    f"{runtime.path_config.hsi_variable},jsondecode({payload})))]);",
+                    timeout_s=runtime.path_config.command_timeout_s)
+            result = next((json.loads(line[len("RASTER_PHASE_FIT "):])
+                           for line in lines if line.startswith("RASTER_PHASE_FIT ")), None)
+            if result is None:
+                raise MatlabSessionError("ScanImage phase-map update was not confirmed; refresh before retrying")
+            self.raster_phase_fit_ready.emit(path_name, result)
+            self._read_raster_phase_offsets(path_name)
+        except Exception as exc:
+            self.raster_phase_fit_ready.emit(path_name, {"error": str(exc)})
+            raise
 
     def _open_raster_calibration_dialog(self, path_name: str) -> None:
         dialog = QDialog(self)
