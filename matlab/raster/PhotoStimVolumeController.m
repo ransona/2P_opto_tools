@@ -48,6 +48,7 @@ classdef PhotoStimVolumeController < handle
         lastGeneratedSamples = NaN
         lastDividerSyncTime = 0
         dividerPlanes = NaN
+        volumeDividerMode = 'unconfigured'
         counterResetDuringGrab = false
         forcedCounterResetCount = 0
         dividerRunning = false
@@ -311,6 +312,7 @@ classdef PhotoStimVolumeController < handle
                 'divideBy',fieldOr(obj.timing,'divideBy',NaN), ...
                 'detectedPlanes',fieldOr(obj.timing,'framesPerVolume',NaN), ...
                 'dividerPlanes',obj.dividerPlanes,'counterRunning',obj.dividerRunning, ...
+                'volumeDividerMode',obj.volumeDividerMode, ...
                 'counterResetDuringGrab',obj.counterResetDuringGrab, ...
                 'forcedCounterResetCount',obj.forcedCounterResetCount, ...
                 'volumeCountRunning',obj.volumeCountRunning, ...
@@ -672,23 +674,14 @@ classdef PhotoStimVolumeController < handle
                 divideBy >= 1 && divideBy == round(divideBy), ...
                 'Frames per volume must be a positive integer.');
             if divideBy > 1
-                assert(divideBy >= 4, ...
-                    ['This counter requires at least two low and two high ticks. ' ...
-                    'Two- and three-frame volumes need a different divider implementation.']);
                 obj.hDividerTask=dabs.ni.daqmx.Task(taskName);
-                lowTicks=divideBy-2;
-                highTicks=2;
-                % Skip the first complete volume. With no frame edges before
-                % Grab, the first rising edge is on frame N+1, then every N
-                % frames (five planes: 6, 11, 16, ...).
-                initialDelayTicks=divideBy+1;
-                obj.hDividerTask.createCOPulseChanTicks(obj.counterDevice,obj.counterID,...
-                    taskName,obj.frameClockTerminal,lowTicks,highTicks,initialDelayTicks);
-                obj.hDividerTask.cfgImplicitTiming('DAQmx_Val_ContSamps');
-                obj.counterOutput=['/' obj.counterDevice '/Ctr' num2str(obj.counterID) 'InternalOutput'];
+                obj.counterOutput=configureRasterVolumeDivider(obj.hDividerTask, ...
+                    obj.counterDevice,obj.counterID,obj.frameClockTerminal,divideBy);
+                obj.volumeDividerMode='terminal_count_pulse';
             else
                 obj.hDividerTask=[];
                 obj.counterOutput=obj.frameClockTerminal;
+                obj.volumeDividerMode='frame_clock';
             end
             obj.dividerPlanes=divideBy;
             obj.connectVolumePulseRoute();

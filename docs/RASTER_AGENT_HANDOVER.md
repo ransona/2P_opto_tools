@@ -64,8 +64,31 @@ other ScanImage output ownership.
 ctr0 starts before Grab and maintains volume-plane alignment independently
 of stimulation. With five planes, its rising edges occur at acquired frames
 6,11,16,... . The first volume is intentionally skipped. A one-volume Grab
-cannot exercise this trigger path. The generic divider accepts N>=4; N=1
-bypasses division, and two-/three-frame volumes are explicitly unsupported.
+cannot exercise this trigger path. N=1 bypasses division. For every N>=2,
+ctr0 uses terminal-count pulse mode with both reload registers set to N.
+Each register expiration emits a short active-high pulse, so the rising-edge
+interval is N frames (toggle mode would give 2*N). Pulse mode's initial-delay
+register is N+2: the installed X Series hardware emits terminal-count pulses
+one input edge earlier than toggle-mode rising edges with equal delay settings.
+This preserves the existing first output at frame N+1 (electrically tested).
+This supports two-/three-frame volumes without additional counters. Status
+reports `volumeDividerMode` as `frame_clock` or `terminal_count_pulse`.
+`tests/test_raster_volume_divider_hardware.m` tests synthetic frame boundaries
+on ctr3/ctr0/ctr1 with physical exports disabled; it never drives the AOM line.
+Commissioned on PXI1Slot4 (PXIe-6341, DAQmx 19.6): 98 count/reset/start-gate
+cases passed for N=1..8,16,31,100,1024, including legacy comparisons at 4/5/8.
+`tests/test_raster_volume_divider_latency.m` measured identical legacy/pulse
+first-edge times at N=4/5/8 in five repetitions each (10 ns timebase resolution).
+The Python raster/SLM regression selection passed 109 tests, and MATLAB offline
+divider, checker-width, waveform and playback-snapshot tests passed.
+Live optical validation remains pending: attempts through the GUI on both
+Raster and Aggregate stalled before any acquired frames; the FPGA reported
+`Wait for Trigger` even with software triggering. A five-plane control also
+failed and ScanImage reported a pending stage move during recovery. This must
+be resolved before claiming optical validation. `scripts/test_volume_divider_live.py`
+retains test schemas/reports under `V:/temp/raster_scan_calib/volume_divider_*`
+and TIFFs follow the configured experiment data root. Run explicitly with
+`--run --path-name Aggregate --laser2-power 3` when the rig is ready.
 Clock/start-margin calibration follows the same routing: one-plane scans use
 the direct ScanImage frame clock as the volume source, while multi-plane scans
 use Slot4 ctr0's divided output. This avoids requiring a nonexistent ctr0 pulse
