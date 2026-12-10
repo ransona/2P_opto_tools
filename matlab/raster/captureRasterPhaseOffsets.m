@@ -1,0 +1,31 @@
+function result=captureRasterPhaseOffsets(hSI,zooms)
+% Read ScanImage's internal phase curve without changing scanner settings.
+scan=hSI.hScan2D;
+result=struct('zooms',[],'phaseS',[],'currentZoom',hSI.hRoiManager.scanZoomFactor, ...
+    'currentPhaseS',scan.linePhase,'mode',char(scan.linePhaseMode),'error','');
+if hSI.hRoiManager.mroiEnable
+    result.error='Internal phase versus zoom is unavailable for MROI scanning.';
+    return;
+end
+if isempty(keys(scan.linePhaseMap))
+    result.error='ScanImage has no saved internal scan-phase map.';
+    return;
+end
+% For this fixed full-field geometry, resonant FOV scales inversely with zoom.
+% Use ScanImage's own FOV/voltage calibration and phase lookup, including its
+% configured nearest-neighbour/interpolation policy; do not infer phases from
+% the opto GUI's independent raster timing corrections.
+fovAtZoomOne=scan.hCtl.nextResonantFov()*result.currentZoom;
+zooms=unique([double(zooms(:)') 1:ceil(max([zooms(:)' result.currentZoom])) result.currentZoom]);
+phases=nan(size(zooms));
+for k=1:numel(zooms)
+    fov=fovAtZoomOne/zooms(k);
+    if fov>=0 && fov<=1
+        voltage=scan.zzzResonantFov2Volts(fov);
+        phases(k)=scan.zzzEstimateLinePhase(voltage);
+    end
+end
+valid=isfinite(phases);
+result.zooms=zooms(valid);
+result.phaseS=phases(valid);
+end

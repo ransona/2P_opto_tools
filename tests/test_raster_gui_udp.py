@@ -330,6 +330,38 @@ def test_raster_mode_poll_skips_busy_matlab_and_stale_results(gui):
     assert state.dialog.mode_buttons["stimulation"].isEnabled()
 
 
+def test_combined_phase_plot_keeps_scanimage_and_raster_sources_separate(gui):
+    import numpy as np
+    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+    from PyQt6.QtWidgets import QPushButton
+
+    app, control, widget, path, calls = gui
+    control._show_raster_daq_config("Raster", {})
+    captions = [button.text() for button in control._raster_daq_dialog.findChildren(QPushButton)]
+    assert captions.count("Plot phase offsets…") == 1
+    assert "Plot saved zoom offsets…" not in captions
+    assert "Plot ScanImage phase offsets…" not in captions
+    control._show_raster_phase_offsets("Raster", {
+        "internal": {"zooms": [1, 2], "phaseS": [-2e-6, -1.5e-6],
+                     "currentZoom": 2, "currentPhaseS": -1.5e-6, "mode": "Nearest Neighbor"},
+        "raster": [(1, -8e-6), (2, -9e-6)],
+    })
+    dialog = control._raster_phase_offsets_dialog
+    upper, lower = dialog.findChild(FigureCanvasQTAgg).figure.axes
+    np.testing.assert_allclose(upper.lines[0].get_ydata(), [-2, -1.5])
+    np.testing.assert_allclose(lower.lines[0].get_ydata(), [-8, -9])
+    dialog.close()
+    control._show_raster_phase_offsets("Raster", {
+        "internal": {"error": "MATLAB unavailable"}, "raster": [(2, -9e-6)],
+    })
+    dialog = control._raster_phase_offsets_dialog
+    upper, lower = dialog.findChild(FigureCanvasQTAgg).figure.axes
+    assert not upper.lines and upper.texts[0].get_text() == "MATLAB unavailable"
+    np.testing.assert_allclose(lower.lines[0].get_ydata(), [-9])
+    dialog.close()
+    control._raster_daq_dialog.close()
+
+
 def test_hand_draw_fill_and_erase_respect_boundary(gui):
     import numpy as np
     from opto_schema_gui.raster_widget import HandDrawDialog
