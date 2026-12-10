@@ -1613,7 +1613,9 @@ class ScanImageControlWidget(QWidget):
         numeric = ("before", "after", "samples", "volumeTicks", "frameTicks", "planes", "expected", "guardTicks")
         def reject(reasons):
             if rejection_log is not None:
-                fields = " ".join(f"{key}={snapshot.get(key)!r}" for key in (*numeric, "armed", "completed"))
+                fields = " ".join(f"{key}={snapshot.get(key)!r}" for key in
+                    (*numeric, "armed", "completed", "readAttempts", "counterReadSpanS", "readError")
+                    if key in snapshot)
                 rejection_log("; ".join(reasons) + " | " + fields)
             return None
 
@@ -1743,23 +1745,11 @@ class ScanImageControlWidget(QWidget):
                 f"[{path_name}] Calibration frame interval — rejected sample {rejected_samples}: {reason}")
         while time.monotonic() < deadline:
             self._check_raster_calibration_cancelled(path_name)
-            lines = runtime.session.eval(
-                f"disp(['RASTER_CAL_STATE ' {hsi}.acqState]);",
-                timeout_s=min(5.0, runtime.path_config.command_timeout_s),
-            )
-            state = next((line[len("RASTER_CAL_STATE "):].strip().lower() for line in lines if line.startswith("RASTER_CAL_STATE ")), "")
             if not stop_requested:
                 with runtime.lock:
                     raster_lines = runtime.session.eval(
                         "global photoStimVolumeController; "
-                        "cb=photoStimVolumeController.hMonitorTask.readCounterDataScalar(); "
-                        "cs=photoStimVolumeController.status(); "
-                        "ca=photoStimVolumeController.hMonitorTask.readCounterDataScalar(); "
-                        "ct=photoStimVolumeController.timing; "
-                        "disp(['RASTER_CAL_PLAYBACK ' jsonencode(struct('before',cb,'after',ca,"
-                        "'samples',cs.generatedSamples,'expected',cs.expectedSamples,"
-                        "'armed',cs.armed,'completed',cs.completed,'planes',ct.framesPerVolume,"
-                        "'volumeTicks',ct.volumeTicks,'frameTicks',ct.frameTicks,'guardTicks',ct.offGuardTicks))]);",
+                        "disp(['RASTER_CAL_PLAYBACK ' jsonencode(captureRasterPlaybackSnapshot(photoStimVolumeController))]);",
                         timeout_s=min(5.0, runtime.path_config.command_timeout_s),
                     )
                 snapshot = next((json.loads(line[len('RASTER_CAL_PLAYBACK '):])
@@ -1772,7 +1762,9 @@ class ScanImageControlWidget(QWidget):
                         self.signals.log_message.emit(
                             f"[{path_name}] Calibration frame interval accepted: "
                             f"frames after {interval[0]} through {interval[1]}; "
-                            f"{rejected_samples} rejected sample(s) before acceptance")
+                            f"{rejected_samples} rejected sample(s) before acceptance; "
+                            f"counter bracket={snapshot.get('counterReadSpanS', 0)*1000:.2f} ms, "
+                            f"read attempts={snapshot.get('readAttempts', 1)}")
                 if snapshot["completed"]:
                     if interval is None:
                         raise MatlabSessionError(
@@ -1784,8 +1776,9 @@ class ScanImageControlWidget(QWidget):
                             timeout_s=runtime.path_config.command_timeout_s,
                         )
                     stop_requested = True
-            if state == "idle":
-                break
+                    break
+                if snapshot.get("state", "").lower() == "idle":
+                    break
             time.sleep(0.25)
         else:
             raise MatlabSessionError("Calibration Grab did not finish before timeout")

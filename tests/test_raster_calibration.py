@@ -99,6 +99,8 @@ def test_calibration_grab_precedes_prep_and_filters_tiff_interval(tmp_path, monk
         if 'RASTER_CAL_STATE' in code:
             return ['RASTER_CAL_STATE '+next(states)]
         if 'RASTER_CAL_PLAYBACK' in code:
+            assert 'captureRasterPlaybackSnapshot' in code
+            assert 'cs=photoStimVolumeController.status()' not in code
             return ['RASTER_CAL_PLAYBACK '+json.dumps(next(snapshots))]
         if '.abort()' in code:
             order.append('abort')
