@@ -82,9 +82,10 @@ def test_calibration_grab_precedes_prep_and_filters_tiff_interval(tmp_path, monk
     runtime = SimpleNamespace(session=SimpleNamespace(eval=evaluate), lock=nullcontext(),
                               path_config=SimpleNamespace(hsi_variable='hSI', command_timeout_s=60))
     worker = SimpleNamespace(_ensure_session=lambda _: runtime, _raster_calibration_timing={'Raster': {}},
+        _check_raster_calibration_cancelled=lambda _: None,
         _reset_raster_calibration_counter=lambda _: order.append('reset'),
         _start_raster_calibration_grab=lambda *args: order.append('grab'),
-        _prepare_raster_calibration=lambda _: order.append('prep'),
+        _prepare_raster_calibration=lambda _, powers: order.append(('prep', powers)),
         _raster_calibration_interval=ScanImageControlWidget._raster_calibration_interval)
     # Keep every generated artifact inside the test directory.
     class Root:
@@ -92,30 +93,58 @@ def test_calibration_grab_precedes_prep_and_filters_tiff_interval(tmp_path, monk
         def __truediv__(self, _): return directory
     monkeypatch.setattr(module, 'Path', lambda _: Root())
     monkeypatch.setattr(module.time, 'sleep', lambda _: None)
-    result = ScanImageControlWidget._acquire_raster_calibration_tif_active(worker, 'Raster')
-    assert order == ['reset', 'grab', 'prep', 'abort']
+    result = ScanImageControlWidget._acquire_raster_calibration_tif_active(worker, 'Raster', (0, 7.5))
+    assert order == ['reset', 'grab', ('prep', (0, 7.5)), 'abort']
     assert result == (str(directory / 'raster_calibration.tif'), 17, 24, 16)
 
 
-def test_calibration_failure_restores_acquisition_settings():
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_calibration_failure_restores_acquisition_settings(cancelled):
     from contextlib import nullcontext
     from types import SimpleNamespace
+    from opto_schema_gui.matlab_bridge import MatlabSessionCancelled
 
     commands = []
     runtime = SimpleNamespace(session=SimpleNamespace(eval=lambda code, **kwargs: commands.append(code)),
                               lock=nullcontext(), path_config=SimpleNamespace(
                                   hsi_variable='hSI', command_timeout_s=60))
-    def fail(_):
+    def fail(_, powers):
+        if cancelled:
+            raise MatlabSessionCancelled('phase calibration failed')
         raise RuntimeError('phase calibration failed')
     worker = SimpleNamespace(_ensure_session=lambda _: runtime,
+        _calibration_laser_powers=ScanImageControlWidget._calibration_laser_powers,
+        _check_raster_calibration_cancelled=lambda _: None,
         _wait_raster_calibration_idle=lambda _: None,
         _acquire_raster_calibration_tif_active=fail)
-    with pytest.raises(RuntimeError, match='phase calibration failed'):
+    with pytest.raises((RuntimeError, MatlabSessionCancelled), match='phase calibration failed'):
         ScanImageControlWidget._acquire_raster_calibration_tif(worker, 'Raster')
     assert 'optoRasterCalRestoreState=struct' in commands[0]
     for property_name in ('loggingEnable', 'channelSave', 'logFilePath', 'logFileStem', 'numVolumes'):
         assert property_name in commands[-1]
     assert 'photoStimVolumeController.stop()' in commands[-1]
+
+
+def test_zoom_range_uses_same_powers_for_measurement_and_confirmation(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import opto_schema_gui.scanimage_control as module
+    acquisitions = []
+    runtime = SimpleNamespace(session=SimpleNamespace(eval=lambda *args, **kwargs: []),
+        lock=nullcontext(), path_config=SimpleNamespace(hsi_variable='hSI', command_timeout_s=60))
+    def acquire(path, powers):
+        acquisitions.append(powers)
+        return 'mock.tif', 1, 10, 1
+    worker = SimpleNamespace(_ensure_session=lambda _: runtime,
+        _calibration_laser_powers=ScanImageControlWidget._calibration_laser_powers,
+        _wait_raster_calibration_idle=lambda _: None,
+        _check_raster_calibration_cancelled=lambda _: None,
+        _acquire_raster_calibration_tif=acquire,
+        _analyze_raster_calibration=lambda *args, **kwargs: {},
+        raster_calibration_ready=SimpleNamespace(emit=lambda *args: None))
+    monkeypatch.setattr(module, 'Path', lambda _: tmp_path)
+    ScanImageControlWidget._run_raster_calibration_zoom_range_active(worker, 'Raster', 2, 3, (None, 7.5))
+    assert acquisitions == [(None, 7.5)] * 4
 
 
 def test_calibration_starts_unarmed_through_event_grab():

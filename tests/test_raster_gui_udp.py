@@ -395,6 +395,62 @@ def test_scanimage_phase_fit_previews_before_applying(gui, monkeypatch):
     dialog.close()
 
 
+def test_calibration_power_prompt_and_prepared_pattern(gui, monkeypatch):
+    from PyQt6.QtWidgets import QInputDialog
+    app, control, widget, path, calls = gui
+    answers = iter([("", True), ("7.5", True)])
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: next(answers))
+    powers = control._prompt_calibration_laser_powers(control)
+    assert powers == (None, 7.5)
+    control._prepare_raster_calibration("Raster", powers)
+    design = calls[-1][0][2]
+    assert design.laser1_power_pct is None and design.laser2_power_pct == 7.5
+    assert control._raster_calibration_timing["Raster"]["calibrationLaserPowersPct"] == [None, 7.5]
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("", False))
+    assert control._prompt_calibration_laser_powers(control) is None
+
+
+def test_abort_calibration_button_cancels_and_reenables_controls(gui):
+    from PyQt6.QtWidgets import QPushButton
+    from opto_schema_gui.matlab_bridge import MatlabSessionCancelled
+    app, control, widget, path, calls = gui
+    control._open_raster_calibration_dialog("Raster")
+    dialog = control._raster_calibration_dialog
+    buttons = dialog.findChildren(QPushButton)
+    abort = next(b for b in buttons if b.text() == "Abort calibration")
+    run = next(b for b in buttons if b.text() == "Run calibration at current zoom")
+    assert not abort.isEnabled()
+    with pytest.raises(MatlabSessionCancelled):
+        with control._raster_calibration_workflow("Raster"):
+            assert abort.isEnabled() and not run.isEnabled()
+            abort.click()
+            assert not abort.isEnabled()
+            control._check_raster_calibration_cancelled("Raster")
+    assert run.isEnabled() and not abort.isEnabled()
+    assert "Raster" not in control._raster_calibration_cancel_events
+    dialog.close()
+
+
+def test_abort_zoom_range_does_not_run_confirmation_or_next_zoom(gui, monkeypatch, tmp_path):
+    from opto_schema_gui.matlab_bridge import MatlabSessionCancelled
+    app, control, widget, path, calls = gui
+    control.run_raster("Raster", "capture")
+    runtime = control._runtimes["Raster"]
+    monkeypatch.setattr(runtime.session, "eval", lambda *args, **kwargs: [])
+    monkeypatch.setattr(control, "_wait_raster_calibration_idle", lambda _: None)
+    monkeypatch.setattr(scanimage_control, "Path", lambda _: tmp_path)
+    acquisitions = []
+    def acquire(name, powers):
+        acquisitions.append(powers)
+        control._abort_raster_calibration(name)
+        return "mock.tif", 1, 10, 1
+    monkeypatch.setattr(control, "_acquire_raster_calibration_tif", acquire)
+    with pytest.raises(MatlabSessionCancelled):
+        control._run_raster_calibration_zoom_range("Raster", 1, 3, (None, 7.5))
+    assert acquisitions == [(None, 7.5)]
+    assert "Raster" not in control._raster_calibration_cancel_events
+
+
 def test_hand_draw_fill_and_erase_respect_boundary(gui):
     import numpy as np
     from opto_schema_gui.raster_widget import HandDrawDialog

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 import ctypes
 import configparser
 import hashlib
@@ -1218,7 +1219,61 @@ class ScanImageControlWidget(QWidget):
         result = self.run_raster(path_name, "status")
         self.raster_daq_status_ready.emit(path_name, result)
 
-    def _prepare_raster_calibration(self, path_name: str) -> None:
+    @staticmethod
+    def _calibration_laser_powers(laser_powers=None):
+        power1, power2 = (None, None) if laser_powers is None else laser_powers
+        RasterDesign(laser1_power_pct=power1, laser2_power_pct=power2).validate()
+        return power1, power2
+
+    @contextmanager
+    def _raster_calibration_workflow(self, path_name):
+        with self._raster_calibration_workflow_lock:
+            if path_name in self._raster_calibration_cancel_events:
+                raise MatlabSessionError("A calibration is already running on this ScanImage path")
+            self._raster_calibration_cancel_events[path_name] = threading.Event()
+        self.raster_calibration_ready.emit(path_name, {"stage": "workflow_started"})
+        try:
+            yield
+            self._check_raster_calibration_cancelled(path_name)
+        except MatlabSessionCancelled:
+            self.raster_calibration_ready.emit(path_name, {"stage": "workflow_aborted"})
+            raise
+        finally:
+            with self._raster_calibration_workflow_lock:
+                self._raster_calibration_cancel_events.pop(path_name, None)
+            self.raster_calibration_ready.emit(path_name, {"stage": "workflow_finished"})
+
+    def _check_raster_calibration_cancelled(self, path_name):
+        event = self._raster_calibration_cancel_events.get(path_name)
+        if event is not None and event.is_set():
+            raise MatlabSessionCancelled("Raster calibration aborted")
+
+    def _abort_raster_calibration(self, path_name):
+        event = self._raster_calibration_cancel_events.get(path_name)
+        if event is not None:
+            event.set()
+            self.raster_calibration_ready.emit(path_name, {"stage": "abort_requested"})
+
+    def _prompt_calibration_laser_powers(self, parent):
+        powers = []
+        for laser in (1, 2):
+            text, ok = QInputDialog.getText(parent, "Calibration pattern power",
+                f"Laser {laser} power (%, 0–100). Leave blank to keep its current power:")
+            if not ok:
+                return None
+            try:
+                power = float(text.strip()) if text.strip() else None
+                RasterDesign(laser1_power_pct=power).validate()
+            except ValueError:
+                QMessageBox.warning(parent, "Invalid calibration power",
+                    f"Laser {laser} power must be blank or a finite percentage from 0 to 100.")
+                return None
+            powers.append(power)
+        return tuple(powers)
+
+    def _prepare_raster_calibration(self, path_name: str, laser_powers=None) -> None:
+        self._check_raster_calibration_cancelled(path_name)
+        power1, power2 = self._calibration_laser_powers(laser_powers)
         runtime = self._ensure_session(path_name)
         # MATLAB can retain an older function definition in a long-lived
         # workspace. Reload the Raster command before each calibration so the
@@ -1247,7 +1302,10 @@ class ScanImageControlWidget(QWidget):
             pattern="center_strip_all_frames",
             scan=scan,
             external_trigger_enabled=False,
+            laser1_power_pct=power1,
+            laser2_power_pct=power2,
         )
+        self._check_raster_calibration_cancelled(path_name)
         result = self.run_raster(path_name, "stimulate", design, 5.0)
         result = dict(result)
         if not runtime.session.simulated:
@@ -1260,6 +1318,7 @@ class ScanImageControlWidget(QWidget):
             if not scan or "clockPhaseCorrection" not in scan:
                 raise MatlabSessionError("Calibration playback did not use a verified phase-corrected clock")
         result["calibrationZoom"] = scan.get("scanZoomFactor", "unknown")
+        result["calibrationLaserPowersPct"] = [power1, power2]
         # Keep the exact timing snapshot used to build the calibration waveform
         # so the TIFF analysis can run locally in Python without re-reading or
         # re-analyzing the data in MATLAB.
@@ -1301,6 +1360,7 @@ class ScanImageControlWidget(QWidget):
         fit = self._measure_raster_center_strip_python(
             tif_path, first_page, last_page, trigger_frame, scan
         )
+        self._check_raster_calibration_cancelled(path_name)
         # MATLAB remains the ScanImage execution environment, so publish only
         # the compact fitted correction back into its workspace.  The image
         # analysis itself is entirely Python-side.
@@ -1543,12 +1603,14 @@ class ScanImageControlWidget(QWidget):
         return first_frame, last_frame
 
     def _wait_raster_calibration_idle(self, path_name: str) -> None:
+        self._check_raster_calibration_cancelled(path_name)
         runtime = self._ensure_session(path_name)
         if runtime.session.simulated:
             return
         deadline = time.monotonic() + 60
         settled = None
         while time.monotonic() < deadline:
+            self._check_raster_calibration_cancelled(path_name)
             lines = runtime.session.eval(
                 f"disp(['RASTER_CAL_IDLE ' jsonencode(struct('state',{runtime.path_config.hsi_variable}.acqState,"
                 f"'moving',any({runtime.path_config.hsi_variable}.hMotors.moveInProgress)))]);",
@@ -1567,8 +1629,9 @@ class ScanImageControlWidget(QWidget):
             time.sleep(.1)
         raise MatlabSessionError('Motor return move did not settle before calibration')
 
-    def _acquire_raster_calibration_tif(self, path_name: str) -> tuple[str, int, int, int]:
+    def _acquire_raster_calibration_tif(self, path_name: str, laser_powers=None) -> tuple[str, int, int, int]:
         """Restore the acquisition configuration even when calibration fails."""
+        laser_powers = self._calibration_laser_powers(laser_powers)
         runtime = self._ensure_session(path_name)
         hsi = runtime.path_config.hsi_variable
         self._wait_raster_calibration_idle(path_name)
@@ -1580,7 +1643,7 @@ class ScanImageControlWidget(QWidget):
                 f"'stem',{hsi}.hScan2D.logFileStem,'volumes',{hsi}.hStackManager.numVolumes);",
                 timeout_s=runtime.path_config.command_timeout_s)
         try:
-            return self._acquire_raster_calibration_tif_active(path_name)
+            return self._acquire_raster_calibration_tif_active(path_name, laser_powers)
         finally:
             with runtime.lock:
                 runtime.session.eval(
@@ -1593,21 +1656,24 @@ class ScanImageControlWidget(QWidget):
                     f"{hsi}.hStackManager.numVolumes=optoRasterCalRestoreState.volumes;",
                     timeout_s=runtime.path_config.command_timeout_s)
 
-    def _acquire_raster_calibration_tif_active(self, path_name: str) -> tuple[str, int, int, int]:
+    def _acquire_raster_calibration_tif_active(self, path_name: str, laser_powers=None) -> tuple[str, int, int, int]:
         """Start Grab, correct electrical phase, then play and isolate the strip."""
+        self._check_raster_calibration_cancelled(path_name)
         calibration_root = Path(r"V:\temp\raster_scan_calib")
         calibration_root.mkdir(parents=True, exist_ok=True)
         self._reset_raster_calibration_counter(path_name)
         run_dir = calibration_root / f"phase_corrected_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
         run_dir.mkdir(parents=True, exist_ok=True)
         self._start_raster_calibration_grab(path_name, str(run_dir), "raster_calibration", "1")
-        self._prepare_raster_calibration(path_name)
+        self._check_raster_calibration_cancelled(path_name)
+        self._prepare_raster_calibration(path_name, laser_powers)
         runtime = self._ensure_session(path_name)
         hsi = runtime.path_config.hsi_variable
         deadline = time.monotonic() + max(60.0, runtime.path_config.command_timeout_s * 4)
         stop_requested = False
         interval = None
         while time.monotonic() < deadline:
+            self._check_raster_calibration_cancelled(path_name)
             lines = runtime.session.eval(
                 f"disp(['RASTER_CAL_STATE ' {hsi}.acqState]);",
                 timeout_s=min(5.0, runtime.path_config.command_timeout_s),
@@ -1674,13 +1740,23 @@ class ScanImageControlWidget(QWidget):
         self._raster_calibration_timing[path_name]['playbackFrameInterval'] = list(interval)
         return tif_path, first_page, last_page, interval[0]
 
-    def _run_raster_calibration_once(self, path_name: str) -> None:
+    def _run_raster_calibration_once(self, path_name: str, laser_powers=None) -> None:
         """Run one center-strip calibration at the current zoom."""
-        tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name)
+        with self._raster_calibration_workflow(path_name):
+            self._run_raster_calibration_once_active(path_name, laser_powers)
+
+    def _run_raster_calibration_once_active(self, path_name, laser_powers):
+        tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name, laser_powers)
+        self._check_raster_calibration_cancelled(path_name)
         self._analyze_raster_calibration(path_name, tif_path, first_page, last_page, first_frame)
 
-    def _run_raster_calibration_zoom_range(self, path_name: str, first_zoom: int, last_zoom: int) -> None:
+    def _run_raster_calibration_zoom_range(self, path_name: str, first_zoom: int, last_zoom: int, laser_powers=None) -> None:
         """Calibrate each integer zoom, then acquire confirmation TIFFs."""
+        with self._raster_calibration_workflow(path_name):
+            self._run_raster_calibration_zoom_range_active(path_name, first_zoom, last_zoom, laser_powers)
+
+    def _run_raster_calibration_zoom_range_active(self, path_name, first_zoom, last_zoom, laser_powers):
+        laser_powers = self._calibration_laser_powers(laser_powers)
         if first_zoom > last_zoom:
             first_zoom, last_zoom = last_zoom, first_zoom
         runtime = self._ensure_session(path_name)
@@ -1688,6 +1764,7 @@ class ScanImageControlWidget(QWidget):
         root.mkdir(parents=True, exist_ok=True)
         results = []
         for zoom in range(first_zoom, last_zoom + 1):
+            self._check_raster_calibration_cancelled(path_name)
             self._wait_raster_calibration_idle(path_name)
             with runtime.lock:
                 runtime.session.eval(
@@ -1699,10 +1776,11 @@ class ScanImageControlWidget(QWidget):
                     "assignin('base','optoRasterCalibrationByZoom',cal);",
                     timeout_s=runtime.path_config.command_timeout_s,
                 )
-            tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name)
+            tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name, laser_powers)
+            self._check_raster_calibration_cancelled(path_name)
             fit = self._analyze_raster_calibration(path_name, tif_path, first_page, last_page, first_frame, publish=False, store=True)
             # PREP again now consumes the saved zoom-specific correction.
-            confirm_tif, confirm_page, confirm_last, confirm_first = self._acquire_raster_calibration_tif(path_name)
+            confirm_tif, confirm_page, confirm_last, confirm_first = self._acquire_raster_calibration_tif(path_name, laser_powers)
             confirm_fit = self._analyze_raster_calibration(path_name, confirm_tif, confirm_page, confirm_last, confirm_first, publish=False, store=False)
             results.append({"zoom": zoom, "fit": fit, "confirmation": confirm_fit, "tif_path": tif_path, "confirmation_tif": confirm_tif})
         self.raster_calibration_ready.emit(path_name, {"stage": "range_fit", "results": results})
@@ -1887,6 +1965,11 @@ class ScanImageControlWidget(QWidget):
         select = QPushButton("Analyze TIFF…")
         controls.addWidget(run_range)
         controls.addWidget(run_once)
+        abort = QPushButton("Abort calibration")
+        abort.setStyleSheet("color: #b91c1c; font-weight: bold;")
+        abort.setEnabled(path_name in self._raster_calibration_cancel_events)
+        abort.clicked.connect(lambda: self._abort_raster_calibration(path_name))
+        controls.addWidget(abort)
         layout.addLayout(controls)
         manual_controls = QHBoxLayout()
         for button in (grab, prepare, select):
@@ -1899,17 +1982,28 @@ class ScanImageControlWidget(QWidget):
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
         capture_info = {"directory": "", "stem": ""}
-        prepare.clicked.connect(lambda: self._spawn_action(
-            path_name, "prepare Raster center-strip calibration", self._prepare_raster_calibration))
+        def prepare_strip():
+            powers = self._prompt_calibration_laser_powers(dialog)
+            if powers is not None:
+                self._spawn_action(path_name, "prepare Raster center-strip calibration",
+                    lambda name: self._prepare_raster_calibration(name, powers))
+        prepare.clicked.connect(prepare_strip)
         def start_range():
             first, ok1 = QInputDialog.getInt(dialog, "Zoom range", "First integer zoom:", 1, 1, 100)
             if not ok1: return
             last, ok2 = QInputDialog.getInt(dialog, "Zoom range", "Last integer zoom:", first, 1, 100)
             if ok2:
-                self._spawn_action(path_name, f"calibrate Raster zooms {first}-{last}", lambda name: self._run_raster_calibration_zoom_range(name, first, last))
+                powers = self._prompt_calibration_laser_powers(dialog)
+                if powers is not None:
+                    self._spawn_action(path_name, f"calibrate Raster zooms {first}-{last}",
+                        lambda name: self._run_raster_calibration_zoom_range(name, first, last, powers))
         run_range.clicked.connect(start_range)
-        run_once.clicked.connect(lambda: self._spawn_action(
-            path_name, 'run phase-corrected calibration at current zoom', self._run_raster_calibration_once))
+        def start_once():
+            powers = self._prompt_calibration_laser_powers(dialog)
+            if powers is not None:
+                self._spawn_action(path_name, 'run phase-corrected calibration at current zoom',
+                    lambda name: self._run_raster_calibration_once(name, powers))
+        run_once.clicked.connect(start_once)
 
         def start_grab():
             calibration_root = Path(r"V:\temp\raster_scan_calib")
@@ -1971,6 +2065,20 @@ class ScanImageControlWidget(QWidget):
             self._spawn_action(path_name, "analyze Raster center-strip calibration", lambda name: self._analyze_raster_calibration(name, tif, first, last, trigger))
 
         select.clicked.connect(analyze)
+        def update_workflow(name, result):
+            if name != path_name or not isinstance(result, dict):
+                return
+            stage = result.get("stage")
+            if stage not in {"workflow_started", "workflow_finished", "abort_requested"}:
+                return
+            active = stage != "workflow_finished"
+            for button in (run_range, run_once, prepare, grab, select):
+                button.setEnabled(not active)
+            abort.setEnabled(active and stage != "abort_requested")
+            abort.setText("Aborting…" if stage == "abort_requested" else "Abort calibration")
+        self.raster_calibration_ready.connect(update_workflow)
+        if path_name in self._raster_calibration_cancel_events:
+            update_workflow(path_name, {"stage": "workflow_started"})
         self.raster_calibration_ready.connect(
             lambda name, result: output.appendPlainText(self._format_raster_calibration_feedback(result))
             if name == path_name else None
@@ -2070,6 +2178,13 @@ class ScanImageControlWidget(QWidget):
         if not isinstance(result, dict):
             return str(result)
         stage = result.get("stage", "update")
+        if stage in {"workflow_started", "workflow_finished", "workflow_aborted", "abort_requested"}:
+            return {
+                "workflow_started": "Calibration started.",
+                "workflow_finished": "Calibration workflow ended; controls available.",
+                "workflow_aborted": "Calibration aborted; remaining acquisitions cancelled and acquisition settings restored.",
+                "abort_requested": "Abort requested; waiting for the current MATLAB operation, then stopping and restoring settings…",
+            }[stage]
         if stage == "prepared":
             status = result.get("status", {})
             if isinstance(status, dict):
@@ -2226,6 +2341,8 @@ class ScanImageControlWidget(QWidget):
         self.machine_config: MachineConfig | None = None
         self._runtimes: dict[str, PathRuntime] = {}
         self._raster_calibration_timing: dict[str, dict[str, object]] = {}
+        self._raster_calibration_cancel_events: dict[str, threading.Event] = {}
+        self._raster_calibration_workflow_lock = threading.Lock()
         self._path_tabs: dict[str, PathTabWidgets] = {}
         self._raster_mode_controls: dict[str, RasterModeControl] = {}
         self._connect_dialogs: dict[str, MatlabConnectDialog] = {}
