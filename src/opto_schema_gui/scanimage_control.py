@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import contextmanager
+from copy import deepcopy
 import ctypes
 import configparser
 import hashlib
@@ -1304,6 +1305,7 @@ class ScanImageControlWidget(QWidget):
         design = RasterDesign(
             pattern="center_strip_all_frames",
             scan=scan,
+            offset_us=0.0,
             external_trigger_enabled=False,
             laser1_power_pct=power1,
             laser2_power_pct=power2,
@@ -1321,6 +1323,12 @@ class ScanImageControlWidget(QWidget):
             if not scan or "clockPhaseCorrection" not in scan:
                 raise MatlabSessionError("Calibration playback did not use a verified phase-corrected clock")
         result["calibrationZoom"] = scan.get("scanZoomFactor", "unknown")
+        applied_offset = scan.get("frameStartOffsetS", result.get("frameStartOffsetS"))
+        if runtime.session.simulated:
+            applied_offset = design.offset_us * 1e-6
+        if not isinstance(applied_offset, (int, float)) or not math.isfinite(applied_offset):
+            raise MatlabSessionError("Calibration playback did not report its applied frame offset")
+        result["appliedOffsetS"] = float(applied_offset)
         result["calibrationLaserPowersPct"] = [power1, power2]
         # Keep the exact timing snapshot used to build the calibration waveform
         # so the TIFF analysis can run locally in Python without re-reading or
@@ -1356,7 +1364,9 @@ class ScanImageControlWidget(QWidget):
             raise MatlabSessionError("Calibration volume counter reset was not confirmed")
 
     def _analyze_raster_calibration(self, path_name: str, tif_path: str, first_page: int, last_page: int, trigger_frame: int, *, publish: bool = True, store: bool = True) -> dict:
-        timing = self._raster_calibration_timing.get(path_name)
+        acquisition_key = (path_name, os.path.normcase(os.path.abspath(tif_path)))
+        timing = self._raster_calibration_acquisitions.get(acquisition_key,
+            self._raster_calibration_timing.get(path_name))
         if not timing:
             raise ValueError("Prepare and arm the center-strip calibration first")
         scan = timing.get("calibrationScan") or {}
@@ -1369,24 +1379,36 @@ class ScanImageControlWidget(QWidget):
         # analysis itself is entirely Python-side.
         runtime = self._ensure_session(path_name)
         zoom = float(scan.get("scanZoomFactor", timing.get("calibrationZoom", 0)))
+        applied_offset = timing.get("appliedOffsetS", scan.get("frameStartOffsetS", timing.get("frameStartOffsetS")))
+        if not isinstance(applied_offset, (int, float)) or not math.isfinite(applied_offset):
+            raise ValueError("Calibration has no recorded applied offset; prepare and acquire a new calibration first")
+        correction = float(fit["offsetDeltaS"])
+        if not math.isfinite(correction):
+            raise ValueError("Calibration correction must be finite")
+        net_offset = float(applied_offset) + correction
+        if not math.isfinite(net_offset):
+            raise ValueError("Net calibration offset must be finite")
+        fit.update(appliedOffsetS=float(applied_offset), netOffsetS=net_offset)
         command = (
             f"zoom={zoom!r}; key=['z_' regexprep(num2str(zoom,'%.6g'),'[^0-9A-Za-z_]','_')]; "
             "if evalin('base','exist(''optoRasterCalibrationByZoom'',''var'')'), cal=evalin('base','optoRasterCalibrationByZoom'); else, cal=struct(); end; "
-            "previousOffset=0; if isfield(cal,key) && isfield(cal.(key),'offsetDeltaS'), previousOffset=cal.(key).offsetDeltaS; end; "
-            f"totalOffset=previousOffset+{float(fit['offsetDeltaS'])!r}; "
+            f"totalOffset={net_offset!r}; "
             "cal.(key)=struct('offsetDeltaS',totalOffset,'lineDeltaS',0,'frameDeltaS',0,'zoom',zoom); "
             "assignin('base','optoRasterCalibrationByZoom',cal); disp(['RASTER_CAL_FIT ' jsonencode(cal.(key))]);"
         )
         if store:
             with runtime.lock:
+                self._check_raster_calibration_cancelled(path_name)
                 runtime.session.eval(command, timeout_s=max(runtime.path_config.command_timeout_s, 120))
-            offsets = load_raster_calibration_offsets(self.repo_root)
-            key = f"z_{zoom:.6g}".replace(".", "_")
-            offsets[key] = float(offsets.get(key, 0.0)) + float(fit["offsetDeltaS"])
-            save_raster_calibration_offsets(self.repo_root, offsets)
+                offsets = load_raster_calibration_offsets(self.repo_root)
+                key = f"z_{zoom:.6g}".replace(".", "_")
+                offsets[key] = net_offset
+                save_raster_calibration_offsets(self.repo_root, offsets)
             self.signals.log_message.emit(
                 f"[{path_name}] saved Raster zoom offset: zoom={zoom:g}, "
-                f"offset={offsets[key] * 1e6:+.3f} µs"
+                f"applied={applied_offset * 1e6:+.3f} µs "
+                f"+ correction={correction * 1e6:+.3f} µs "
+                f"= net={net_offset * 1e6:+.3f} µs"
             )
         result = {
             "stage": "fit", "fit": fit, "timing": {key: value for key, value in timing.items() if key != "calibrationScan"},
@@ -1665,7 +1687,10 @@ class ScanImageControlWidget(QWidget):
                 f"'stem',{hsi}.hScan2D.logFileStem,'volumes',{hsi}.hStackManager.numVolumes);",
                 timeout_s=runtime.path_config.command_timeout_s)
         try:
-            return self._acquire_raster_calibration_tif_active(path_name, laser_powers)
+            acquisition = self._acquire_raster_calibration_tif_active(path_name, laser_powers)
+            key = (path_name, os.path.normcase(os.path.abspath(acquisition[0])))
+            self._raster_calibration_acquisitions[key] = deepcopy(self._raster_calibration_timing[path_name])
+            return acquisition
         finally:
             with runtime.lock:
                 runtime.session.eval(
@@ -1806,11 +1831,7 @@ class ScanImageControlWidget(QWidget):
             with runtime.lock:
                 runtime.session.eval(
                     f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle'),'ScanImage must be idle before changing zoom.'); "
-                    f"{runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor={zoom}; "
-                    f"if evalin('base','exist(''optoRasterCalibrationByZoom'',''var'')'), cal=evalin('base','optoRasterCalibrationByZoom'); else, cal=struct(); end; "
-                    f"key=['z_' regexprep(num2str({zoom},'%.6g'),'[^0-9A-Za-z_]','_')]; "
-                    "cal.(key)=struct('offsetDeltaS',0,'lineDeltaS',0,'frameDeltaS',0,'zoom',double(" + str(zoom) + ")); "
-                    "assignin('base','optoRasterCalibrationByZoom',cal);",
+                    f"{runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor={zoom};",
                     timeout_s=runtime.path_config.command_timeout_s,
                 )
             tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name, laser_powers)
@@ -1820,6 +1841,8 @@ class ScanImageControlWidget(QWidget):
                 "stage": "zoom_measured", "zoom": zoom,
                 "detectedOffsetS": fit["firstLineCenterDelayS"],
                 "correctionS": fit["offsetDeltaS"],
+                "appliedOffsetS": fit.get("appliedOffsetS"),
+                "netOffsetS": fit.get("netOffsetS"),
             })
             # PREP again now consumes the saved zoom-specific correction.
             confirm_tif, confirm_page, confirm_last, confirm_first = self._acquire_raster_calibration_tif(path_name, laser_powers)
@@ -2311,8 +2334,13 @@ class ScanImageControlWidget(QWidget):
             return str(result)
         stage = result.get("stage", "update")
         if stage == "zoom_measured":
+            equation = (f"applied {result['appliedOffsetS']*1e6:+.3f} µs + "
+                        f"correction {result['correctionS']*1e6:+.3f} µs = "
+                        f"net {result['netOffsetS']*1e6:+.3f} µs"
+                        if result.get("appliedOffsetS") is not None and result.get("netOffsetS") is not None else
+                        f"additional correction {result['correctionS']*1e6:+.3f} µs")
             return (f"Zoom {result['zoom']:g}: detected offset {result['detectedOffsetS']*1e6:+.3f} µs; "
-                    f"additional correction {result['correctionS']*1e6:+.3f} µs. Acquiring confirmation…")
+                    f"{equation}. Acquiring confirmation…")
         if stage == "zoom_confirmed":
             return f"Zoom {result['zoom']:g}: confirmation residual offset {result['detectedOffsetS']*1e6:+.3f} µs."
         if stage in {"workflow_started", "workflow_finished", "workflow_aborted", "abort_requested"}:
@@ -2480,6 +2508,7 @@ class ScanImageControlWidget(QWidget):
         self.machine_config: MachineConfig | None = None
         self._runtimes: dict[str, PathRuntime] = {}
         self._raster_calibration_timing: dict[str, dict[str, object]] = {}
+        self._raster_calibration_acquisitions: dict[tuple[str, str], dict] = {}
         self._raster_calibration_cancel_events: dict[str, threading.Event] = {}
         self._raster_calibration_workflow_lock = threading.Lock()
         self._path_tabs: dict[str, PathTabWidgets] = {}

@@ -40,6 +40,17 @@ applied automatically on GUI startup.
 
 ## Schema v2 details
 
+Optical timing calibration is cumulative: `net = captured applied offset +
+measured offsetDeltaS`, where `offsetDeltaS` is the negative of the detected
+bar-centre residual. The exact net value is assigned to both the MATLAB
+workspace and the persisted GUI zoom-offset entry; neither destination adds
+the residual to its own independently changing value. Each automatic TIFF
+keeps its playback timing snapshot in the running GUI. Re-analysing that same
+measurement therefore does not apply the residual twice. Confirmation runs
+report residuals without updating calibration. Zoom sweeps retain the existing
+calibration as their starting point, with an explicit zero schema offset, and
+the debug log shows applied offset + residual correction = net offset.
+
 Each pattern's `design` also accepts optional `laser1_power_pct` and
 `laser2_power_pct` (0–100 percent, using ScanImage beam indices 1 and 2).
 Omitted or null values leave that beam unchanged; zero is an explicit setting.
