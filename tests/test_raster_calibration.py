@@ -169,9 +169,18 @@ def test_zoom_range_uses_same_powers_for_measurement_and_confirmation(tmp_path, 
         _wait_raster_calibration_idle=lambda _: None,
         _check_raster_calibration_cancelled=lambda _: None,
         _acquire_raster_calibration_tif=acquire,
-        _analyze_raster_calibration=lambda *args, **kwargs: dict(firstLineCenterDelayS=1e-6, offsetDeltaS=-1e-6),
+        _analyze_raster_calibration=lambda *args, **kwargs: dict(firstLineCenterDelayS=1e-6, offsetDeltaS=-1e-6,
+                                                              lineSeparationS=0),
         raster_calibration_ready=SimpleNamespace(emit=lambda *args: None))
+    worker.repo_root = tmp_path
+    worker._sync_raster_calibration_offsets = lambda _: None
+    worker._raster_calibration_timing = {'Raster': {'calibrationScan': {}}}
     monkeypatch.setattr(module, 'Path', lambda _: tmp_path)
+    def search(acquire, persist, progress):
+        acquire(None, 'baseline')
+        acquire(0, 'confirmation')
+        progress(dict(outcome='Previous retained', reason='test', selectedOffsetS=0))
+    monkeypatch.setattr(module, 'search_zoom', search)
     ScanImageControlWidget._run_raster_calibration_zoom_range_active(worker, 'Raster', 2, 3, (None, 7.5))
     assert acquisitions == [(None, 7.5)] * 4
 

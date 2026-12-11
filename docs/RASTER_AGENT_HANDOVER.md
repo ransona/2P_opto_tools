@@ -236,6 +236,68 @@ alternating directions separately; pooled centroids can hide opposite shifts.
 The analysis assumes suitable contrast and cannot establish optical alignment
 on arbitrary tissue from electrical measurements alone.
 
+### Verified optical zoom search
+
+Automatic current-zoom and range calibration now share a per-zoom search.
+It acquires the original offset, tests up to four distinct rounded centre-strip
+waveforms within one hardware tick of the predicted correction, repeats the
+original, and independently confirms the best promising candidate. Candidate
+signatures reproduce MATLAB's compose-then-round edges; identical waveforms
+are skipped. The odd-line median remains the centring estimator. A separate
+odd/even half-height measurement checks spatial line alignment.
+
+Acceptance requires the worst confirmed candidate centring error to beat the
+best baseline error beyond signed acquisition-to-acquisition variation (with
+one acquisition ADC tick as the minimum tolerance), and no line-separation
+increase beyond its measured repeatability. Trials use temporary schema-offset
+deltas relative to the persisted zoom record; they never overwrite that record.
+Only confirmed winners are atomically saved to config.ini. Rejection, failed
+confirmation and cancellation retain the old offset. Rejected/unusable zooms
+continue when the rig is responsive, idle and settled; unrecoverable rig errors
+stop the range. Previously confirmed zooms survive aborts. ScanImage's internal
+scan-phase values are not written; a phase change within one zoom rejects it.
+
+The power dialog defaults to laser 1 = 0%, laser 2 = 6%; blanks still preserve
+current powers. The GUI admin UDP `invoke/raster_calibrate` accepts optional
+`laser1_power_pct` and `laser2_power_pct` alongside `zoom_first`/`zoom_last`.
+Laser/acquisition settings are restored after each capture. Viewer outcomes
+are Improved, Previous retained, Failed or Aborted, with retained offsets and
+a selector for inspecting rejected trials. Images use the same TIFF page
+interval as the fit. Incremental `zoom_search_*.json` reports under
+`V:/temp/raster_scan_calib` retain original offsets, powers, all timing/fit/TIFF
+records and decisions, including partial results after failures.
+Use **Open saved results…** in the calibration window to revisit those reports
+without an acquisition (`invoke/raster_open_calibration_report` also accepts
+`report_path` and `path_name`). Atomic record replacement retries brief Windows
+reader-sharing violations; it never exposes a partially written settings file.
+
+Electrical calibration probes now capture owned handles by value in cleanup
+callbacks, so R2019b exception unwinding cannot leave ctr2 reserved. The
+hardware cleanup regression injects errors after reservation and verifies
+that the task name/counter can immediately be reused. Ambiguous whole-sample
+latency estimates remeasure the electrical intervals up to three times within
+the same Grab; the 100 ns consistency and 200 ns edge-margin limits remain
+unchanged. No optical playback is attempted before electrical verification.
+
+2026-12-11 verification: 143 Python tests passed; the ctr2 cleanup hardware
+test passed both success and injected-exception paths. Live tests at requested
+laser powers [0,6]% covered every integer zoom 1-12, including a recovered
+8-12 sweep after repairing the old probe leak. Saved decisions and unchanged
+non-calibration settings were independently checked. Combined JSON/CSV results
+are `V:/temp/raster_scan_calib/zoom_search_verified_1_12_20261211.*`; the JSON
+records its source reports and recovery coverage.
+
+Important remaining observation: zoom 8 retained its old offset because two
+captures at -8.682078126 us measured -0.668 and +0.341 us. Their generated strip
+edge signatures were identical (17,24,17,24), as were 607 holdoff ticks and
+997789.2896 Hz. Volume-to-clock phase wrapped from 30 ns to 980 ns while the
+start-clock advance changed from 1 to 0. This is evidence of a separate
+sample-origin/wrap repeatability issue, not just optical-fit noise or a changed
+ScanImage line phase. The new acceptance guard detected it and saved no update
+for zoom 8. Any future reference-origin change must account for existing saved
+Raster offsets; do not infer that a clock-phase check alone proves repeatable
+optical alignment.
+
 ## Verification associated with this checkpoint
 
 - Five corrected Grabs: raw phase 560–880 ns, corrected 750 ns; independent

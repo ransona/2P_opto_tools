@@ -62,11 +62,14 @@ rasterClockPhaseProbe('start'); vg=rasterClockPhaseProbe('read');
 assert(vg.count==8,'Incomplete volume-to-clock measurement.');
 result.volumeToClockMedianS=median(vg.seconds);
 gate=[];
-gateCleanup=onCleanup(@releaseGate);
+gateCleanup=[];
 gateDelay=100e-9;
 for k=1:4
-    releaseGate();
+    clear gateCleanup;
     gate=dabs.ni.daqmx.Task('Opto_StartMarginProbe');
+    % Capture this handle by value. A nested cleanup that accesses the parent
+    % workspace can fail during exception unwinding in R2019b, leaking ctr2.
+    gateCleanup=onCleanup(@()releaseRasterCalibrationTask(gate));
     gc=gate.createCOPulseChanTime('PXI1Slot4',2,'StartMargin',1e-6,1e-6,gateDelay);
     gc.set('ctrTimebaseSrc','/PXI1Slot4/100MHzTimebase');
     gate.cfgImplicitTiming('DAQmx_Val_FiniteSamps',1);
@@ -86,18 +89,32 @@ for k=1:4
 end
 assert(all(gm.seconds>200e-9 & gm.seconds<periodS-200e-9), ...
     'Playback start pulse is too close to a sample edge.');
+% These intervals are measured on successive volume edges. Repeat the
+% measurements if phase drift makes their first combined estimate ambiguous;
+% never relax the timing tolerance or restart Grab/stimulation as a retry.
+for latencyAttempt=1:3
+    if latencyAttempt>1
+        vg=measureInterval(volumeSource,'/PXI1Slot4/PXI_Trig7');
+        gm=measureInterval('/PXI1Slot4/Ctr2InternalOutput','/PXI1Slot4/PXI_Trig7');
+        gap=median(gm.seconds);
+    end
+    gl=measureInterval(volumeSource,'/PXI1Slot4/Ctr2InternalOutput');
+    result.volumeToClockMedianS=median(vg.seconds);
+    result.startGateLatencyS=median(gl.seconds);
+    advance=round((result.startGateLatencyS+gap-result.volumeToClockMedianS)/periodS);
+    residual=abs(result.startGateLatencyS+gap-result.volumeToClockMedianS-advance*periodS);
+    latencyValid=advance>=0 && advance<=3 && residual<100e-9 && ...
+        all(gm.seconds>200e-9 & gm.seconds<periodS-200e-9);
+    if latencyValid, break; end
+    fprintf('START_LATENCY attempt=%d residual=%.0f ns; remeasuring electrical intervals\n',latencyAttempt,residual*1e9);
+end
+assert(latencyValid, ...
+    'Cannot establish the start-gate whole-sample latency.');
 result.startGateDelayS=gateDelay;
 result.startMarginMedianS=gap;
 result.startMarginMinS=min(gm.seconds);
 result.startMarginMaxS=max(gm.seconds);
-rasterClockPhaseProbe('prepare',volumeSource,'/PXI1Slot4/Ctr2InternalOutput',8);
-rasterClockPhaseProbe('start'); gl=rasterClockPhaseProbe('read');
-assert(gl.count==8,'Incomplete start-gate latency measurement.');
-result.startGateLatencyS=median(gl.seconds);
-advance=round((result.startGateLatencyS+gap-result.volumeToClockMedianS)/periodS);
-assert(advance>=0 && advance<=3 && ...
-    abs(result.startGateLatencyS+gap-result.volumeToClockMedianS-advance*periodS)<100e-9, ...
-    'Cannot establish the start-gate whole-sample latency.');
+result.startLatencyMeasurementAttempts=latencyAttempt;
 result.startClockAdvanceTicks=advance;
 clear gateCleanup;
 assert(strcmpi(hSI.acqState,'grab'),'Grab ended during phase calibration; retry in the next Grab.');
@@ -109,12 +126,9 @@ rasterPhaseCorrectedClock('verified',result);
         assert(sample.count==2500,'Incomplete phase measurement.');
         values=sample.seconds;
     end
-    function releaseGate()
-        if ~isempty(gate)
-            try gate.abort(); catch, end
-            try gate.control('DAQmx_Val_Task_Unreserve'); catch, end
-            try delete(gate); catch, end
-        end
-        gate=[];
+    function sample=measureInterval(first,second)
+        rasterClockPhaseProbe('prepare',first,second,8);
+        rasterClockPhaseProbe('start'); sample=rasterClockPhaseProbe('read');
+        assert(sample.count==8,'Incomplete start-gate interval measurement.');
     end
 end

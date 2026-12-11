@@ -3,9 +3,24 @@
 import configparser
 import json
 import math
+import os
+import tempfile
+import time
 from pathlib import Path
 
 from .raster_schema import load_raster_schema, raster_schema_path
+
+
+def replace_calibration_file(source, destination):
+    """Allow Windows readers to close before atomically replacing a record."""
+    for attempt in range(8):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if getattr(exc, 'winerror', None) not in (5, 32, 33) or attempt == 7:
+                raise
+            time.sleep(.01 * (attempt + 1))
 
 
 def load_raster_calibration_offsets(root):
@@ -41,8 +56,14 @@ def save_raster_calibration_offsets(root, offsets):
     if not config.has_section("raster"):
         config.add_section("raster")
     config.set("raster", "zoom_offsets_json", json.dumps(clean, sort_keys=True, separators=(",", ":")))
-    with config_path.open("w", encoding="utf-8") as handle:
-        config.write(handle)
+    fd, temporary = tempfile.mkstemp(dir=config_path.parent, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            config.write(handle)
+        replace_calibration_file(temporary, config_path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def load_raster_trigger_settings(root):

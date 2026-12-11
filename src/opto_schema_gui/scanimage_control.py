@@ -69,6 +69,8 @@ from .raster import RasterDesign, RasterLibrary, opto_duration, raster_command, 
 from .raster_simulation import RasterSimulation
 from .raster_mode import RasterModeControl
 from .raster_phase_fit import ScanImagePhaseFitDialog
+from .raster_calibration_view import RasterZoomCalibrationDialog
+from .raster_calibration_search import parity_metrics, search_zoom, validate_capture_context
 from .scan_phase_records import (cfg_identity, load_record, save_record,
                                  validate_record, lookup_phases, comparison_text)
 from .raster_protocol import (
@@ -76,6 +78,7 @@ from .raster_protocol import (
     load_raster_trigger_settings,
     resolve_raster_request,
     save_raster_calibration_offsets,
+    replace_calibration_file,
 )
 from .matlab_bridge import (
     ExperimentContext,
@@ -1262,7 +1265,8 @@ class ScanImageControlWidget(QWidget):
         powers = []
         for laser in (1, 2):
             text, ok = QInputDialog.getText(parent, "Calibration pattern power",
-                f"Laser {laser} power (%, 0–100). Leave blank to keep its current power:")
+                f"Laser {laser} power (%, 0–100). Leave blank to keep its current power:",
+                text="0" if laser == 1 else "6")
             if not ok:
                 return None
             try:
@@ -1310,6 +1314,14 @@ class ScanImageControlWidget(QWidget):
             laser1_power_pct=power1,
             laser2_power_pct=power2,
         )
+        trial = getattr(self, '_raster_calibration_trial_offsets', {}).get(path_name)
+        if trial is not None:
+            # run_raster adds the persisted zoom offset. Supply only the
+            # difference so this acquisition tests an absolute candidate
+            # without changing either the durable record or MATLAB's map.
+            key = f"z_{float(scan['scanZoomFactor']):.6g}".replace('.', '_')
+            saved = load_raster_calibration_offsets(self.repo_root).get(key, 0.0)
+            design.offset_us = (trial - saved) * 1e6
         self._check_raster_calibration_cancelled(path_name)
         result = self.run_raster(path_name, "stimulate", design, 5.0)
         result = dict(result)
@@ -1396,7 +1408,8 @@ class ScanImageControlWidget(QWidget):
         net_offset = float(applied_offset) + correction
         if not math.isfinite(net_offset):
             raise ValueError("Net calibration offset must be finite")
-        fit.update(appliedOffsetS=float(applied_offset), netOffsetS=net_offset)
+        fit.update(appliedOffsetS=float(applied_offset), netOffsetS=net_offset,
+                   scanPhaseS=scan.get('linePhase'))
         command = (
             f"zoom={zoom!r}; key=['z_' regexprep(num2str(zoom,'%.6g'),'[^0-9A-Za-z_]','_')]; "
             "if evalin('base','exist(''optoRasterCalibrationByZoom'',''var'')'), cal=evalin('base','optoRasterCalibrationByZoom'); else, cal=struct(); end; "
@@ -1473,6 +1486,7 @@ class ScanImageControlWidget(QWidget):
             if all_count == 0:
                 raise ValueError("No calibration frames were found in the selected TIFF range")
             all_frame_average = all_sum / all_count
+            alignment = parity_metrics(all_frame_average, edges)
             for page_index in range(first_page - 1, last_page):
                 page = reader.pages[page_index]
                 description = page.description or ""
@@ -1558,6 +1572,7 @@ class ScanImageControlWidget(QWidget):
         first_line_delay = float(np.median(phase0[best]))
         return {
             "firstLineCenterDelayS": first_line_delay,
+            **alignment,
             "offsetDeltaS": -first_line_delay,
             # Averaging volumes measures their mean offset; it cannot measure
             # temporal frame drift. Do not infer drift from repeated averages.
@@ -1815,9 +1830,15 @@ class ScanImageControlWidget(QWidget):
             self._run_raster_calibration_once_active(path_name, laser_powers)
 
     def _run_raster_calibration_once_active(self, path_name, laser_powers):
-        tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name, laser_powers)
-        self._check_raster_calibration_cancelled(path_name)
-        self._analyze_raster_calibration(path_name, tif_path, first_page, last_page, first_frame)
+        runtime = self._ensure_session(path_name)
+        with runtime.lock:
+            lines = runtime.session.eval(
+                f"disp(['RASTER_CAL_CURRENT_ZOOM ' num2str({runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor,17)]);",
+                timeout_s=runtime.path_config.command_timeout_s)
+        zoom = next(float(line.split(' ', 1)[1]) for line in lines if line.startswith('RASTER_CAL_CURRENT_ZOOM '))
+        if not zoom.is_integer():
+            raise ValueError('Automatic calibration requires an integer zoom')
+        self._run_raster_calibration_zoom_range_active(path_name, int(zoom), int(zoom), laser_powers)
 
     def _run_raster_calibration_zoom_range(self, path_name: str, first_zoom: int, last_zoom: int, laser_powers=None) -> None:
         """Calibrate each integer zoom, then acquire confirmation TIFFs."""
@@ -1832,34 +1853,90 @@ class ScanImageControlWidget(QWidget):
         root = Path(r"V:\temp\raster_scan_calib")
         root.mkdir(parents=True, exist_ok=True)
         results = []
-        for zoom in range(first_zoom, last_zoom + 1):
-            self._check_raster_calibration_cancelled(path_name)
-            self._wait_raster_calibration_idle(path_name)
-            with runtime.lock:
-                runtime.session.eval(
-                    f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle'),'ScanImage must be idle before changing zoom.'); "
-                    f"{runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor={zoom};",
-                    timeout_s=runtime.path_config.command_timeout_s,
-                )
-            tif_path, first_page, last_page, first_frame = self._acquire_raster_calibration_tif(path_name, laser_powers)
-            self._check_raster_calibration_cancelled(path_name)
-            fit = self._analyze_raster_calibration(path_name, tif_path, first_page, last_page, first_frame, publish=False, store=True)
-            self.raster_calibration_ready.emit(path_name, {
-                "stage": "zoom_measured", "zoom": zoom,
-                "detectedOffsetS": fit["firstLineCenterDelayS"],
-                "correctionS": fit["offsetDeltaS"],
-                "appliedOffsetS": fit.get("appliedOffsetS"),
-                "netOffsetS": fit.get("netOffsetS"),
-            })
-            # PREP again now consumes the saved zoom-specific correction.
-            confirm_tif, confirm_page, confirm_last, confirm_first = self._acquire_raster_calibration_tif(path_name, laser_powers)
-            confirm_fit = self._analyze_raster_calibration(path_name, confirm_tif, confirm_page, confirm_last, confirm_first, publish=False, store=False)
-            self.raster_calibration_ready.emit(path_name, {
-                "stage": "zoom_confirmed", "zoom": zoom,
-                "detectedOffsetS": confirm_fit["firstLineCenterDelayS"],
-            })
-            results.append({"zoom": zoom, "fit": fit, "confirmation": confirm_fit, "tif_path": tif_path, "confirmation_tif": confirm_tif})
-        self.raster_calibration_ready.emit(path_name, {"stage": "range_fit", "results": results})
+        report_path = root / f"zoom_search_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
+        report = dict(version=1, laserPowersPct=laser_powers, results=results,
+                      originalOffsets=load_raster_calibration_offsets(self.repo_root), status='running')
+        if not hasattr(self, '_raster_calibration_trial_offsets'):
+            self._raster_calibration_trial_offsets = {}
+
+        def save_report():
+            temporary = report_path.with_suffix('.tmp')
+            temporary.write_text(json.dumps(report, indent=2, default=str), encoding='utf-8')
+            replace_calibration_file(temporary, report_path)
+
+        def feedback(message):
+            self.raster_calibration_ready.emit(path_name, dict(stage='zoom_search', message=message))
+
+        try:
+            for zoom in range(first_zoom, last_zoom + 1):
+                self._check_raster_calibration_cancelled(path_name)
+                record = dict(zoom=zoom, outcome='Failed', trials=[])
+                results.append(record)
+
+                def progress(update):
+                    record.update(update)
+                    save_report()
+
+                def acquire(offset, label):
+                    self._check_raster_calibration_cancelled(path_name)
+                    if offset is None:
+                        self._raster_calibration_trial_offsets.pop(path_name, None)
+                    else:
+                        self._raster_calibration_trial_offsets[path_name] = offset
+                    feedback(f"Zoom {zoom}: {label}" + (f", offset={offset*1e6:+.3f} µs" if offset is not None else ''))
+                    tif, first, last, trigger = self._acquire_raster_calibration_tif(path_name, laser_powers)
+                    fit = self._analyze_raster_calibration(path_name, tif, first, last, trigger, publish=False, store=False)
+                    scan = deepcopy(self._raster_calibration_timing[path_name]['calibrationScan'])
+                    if record.get('baseline'):
+                        validate_capture_context(record['baseline']['scan'], scan)
+                    feedback(f"Zoom {zoom}: {label}, measured={fit['firstLineCenterDelayS']*1e6:+.3f} µs, "
+                             f"line separation={fit['lineSeparationS']*1e6:.3f} µs")
+                    return dict(label=label, fit=fit, scan=scan, tif_path=tif,
+                                first_page=first, last_page=last, trigger_frame=trigger)
+
+                def persist(offset):
+                    self._check_raster_calibration_cancelled(path_name)
+                    offsets = load_raster_calibration_offsets(self.repo_root)
+                    offsets[f'z_{zoom}'] = float(offset)
+                    save_raster_calibration_offsets(self.repo_root, offsets)
+
+                try:
+                    self._wait_raster_calibration_idle(path_name)
+                    with runtime.lock:
+                        runtime.session.eval(
+                            f"assert(strcmpi({runtime.path_config.hsi_variable}.acqState,'idle')); "
+                            f"{runtime.path_config.hsi_variable}.hRoiManager.scanZoomFactor={zoom};",
+                            timeout_s=runtime.path_config.command_timeout_s)
+                    search_zoom(acquire, persist, progress)
+                    feedback(f"Zoom {zoom}: {record['outcome']} — {record['reason']}; "
+                             f"retained offset={record['selectedOffsetS']*1e6:+.3f} µs")
+                except MatlabSessionCancelled:
+                    record.update(outcome='Aborted', reason='User aborted; previous offset retained')
+                    raise
+                except Exception as exc:
+                    record.update(outcome='Failed', reason=str(exc))
+                    feedback(f"Zoom {zoom}: failed; previous offset retained — {exc}")
+                    # A bad capture must not stop other zooms. Continue only
+                    # after a responsive, idle and settled rig is confirmed.
+                    self._wait_raster_calibration_idle(path_name)
+                finally:
+                    self._raster_calibration_trial_offsets.pop(path_name, None)
+                    save_report()
+            report['status'] = 'finished'
+        except Exception as exc:
+            report.update(status='aborted' if isinstance(exc, MatlabSessionCancelled) else 'failed', error=str(exc))
+            raise
+        finally:
+            self._raster_calibration_trial_offsets.pop(path_name, None)
+            save_report()
+            # Temporary trials never modified the saved map; restore its
+            # workspace representation for subsequent manual PREP as well.
+            try:
+                with runtime.lock:
+                    self._sync_raster_calibration_offsets(runtime)
+            except Exception as exc:
+                feedback(f"Saved calibration retained; workspace resync unavailable: {exc}")
+            self.raster_calibration_ready.emit(path_name, dict(stage='range_fit', results=results, report_path=str(report_path)))
 
     def _show_raster_daq_config(self, path_name: str, result: object) -> None:
         if not isinstance(result, dict):
@@ -2142,7 +2219,21 @@ class ScanImageControlWidget(QWidget):
         layout.addWidget(output, 1)
         close = QPushButton("Close")
         close.clicked.connect(dialog.accept)
-        layout.addWidget(close)
+        footer = QHBoxLayout()
+        open_results = QPushButton('Open saved results…')
+        def open_report():
+            filename, _ = QFileDialog.getOpenFileName(dialog, 'Open zoom calibration results',
+                r'V:\temp\raster_scan_calib', 'Calibration reports (*.json)')
+            if filename:
+                try:
+                    self.open_raster_calibration_report(path_name, filename)
+                except Exception as exc:
+                    QMessageBox.warning(dialog, 'Could not open calibration report', str(exc))
+        open_results.clicked.connect(open_report)
+        footer.addWidget(open_results)
+        footer.addStretch()
+        footer.addWidget(close)
+        layout.addLayout(footer)
         capture_info = {"directory": "", "stem": ""}
         def prepare_strip():
             powers = self._prompt_calibration_laser_powers(dialog)
@@ -2251,39 +2342,13 @@ class ScanImageControlWidget(QWidget):
         self._raster_calibration_dialog = dialog
 
     def _show_raster_calibration_result(self, path_name: str, result: object) -> None:
-        self.signals.log_message.emit(f"[{path_name}] Raster calibration: {json.dumps(result, default=str)}")
+        self.signals.log_message.emit(f"[{path_name}] Raster calibration: {self._format_raster_calibration_feedback(result)}")
         if isinstance(result, dict) and result.get("stage") == "range_fit":
             results = result.get("results", [])
             if not results:
                 return
-            dialog = QDialog(self)
-            dialog.setWindowTitle(f"Raster zoom calibration — {path_name}")
-            dialog.resize(1100, 750)
-            layout = QVBoxLayout(dialog)
-            text = QPlainTextEdit(); text.setReadOnly(True)
-            text.setPlainText("\n".join(
-                f"Zoom {item['zoom']}: measured {item['fit']['firstLineCenterDelayS']*1e6:+.3f} µs; "
-                f"confirmation {item['confirmation']['firstLineCenterDelayS']*1e6:+.3f} µs"
-                for item in results
-            ))
-            layout.addWidget(text)
-            figure = Figure(figsize=(11, 7), layout="constrained")
-            canvas = FigureCanvasQTAgg(figure); layout.addWidget(canvas, 1)
-            axes = np.asarray(figure.subplots(len(results), 2, squeeze=False))
-            for row, item in enumerate(results):
-                for col, key in enumerate(("tif_path", "confirmation_tif")):
-                    stack = np.asarray(tifffile.imread(item[key]), dtype=float)
-                    if stack.ndim == 2: stack = stack[None, ...]
-                    plane = int(item["fit"].get("fitPlane", 1))
-                    fpv = int(item["fit"].get("framesPerVolume", 1))
-                    pages = stack if plane <= 0 else stack[plane - 1::fpv]
-                    axes[row, col].imshow(np.mean(pages, axis=0), cmap="gray")
-                    measurement = item["fit"] if col == 0 else item["confirmation"]
-                    axes[row, col].axvline(stack.shape[2] / 2 - 0.5, color="cyan", linewidth=0.8)
-                    axes[row, col].axvline(measurement["barCenterPixels"] - 0.5, color="red", linewidth=0.8)
-                    axes[row, col].set_title(f"Zoom {item['zoom']} — {'before' if col == 0 else 'corrected'}")
-                    axes[row, col].axis("off")
-            canvas.draw_idle(); dialog.show(); dialog.raise_(); dialog.activateWindow()
+            dialog = RasterZoomCalibrationDialog(path_name, results, self)
+            dialog.show(); dialog.raise_(); dialog.activateWindow()
             self._raster_calibration_result_dialog = dialog
             return
         if not isinstance(result, dict) or result.get("stage") != "fit":
@@ -2335,11 +2400,23 @@ class ScanImageControlWidget(QWidget):
         except Exception as exc:
             self.signals.log_message.emit(f"[{path_name}] Raster calibration image preview unavailable: {exc}")
 
+    def open_raster_calibration_report(self, path_name, filename):
+        data = json.loads(Path(filename).read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('results'), list) or not data['results']:
+            raise ValueError('Select a saved zoom calibration report')
+        if not all(isinstance(item, dict) and 'zoom' in item for item in data['results']):
+            raise ValueError('Invalid zoom calibration results')
+        self._show_raster_calibration_result(path_name, dict(stage='range_fit', results=data['results'], report_path=str(filename)))
+
     @staticmethod
     def _format_raster_calibration_feedback(result: object) -> str:
         if not isinstance(result, dict):
             return str(result)
         stage = result.get("stage", "update")
+        if stage == 'zoom_search':
+            return result.get('message', '')
+        if stage == 'range_fit':
+            return f"Zoom calibration results available. Report: {result.get('report_path', '')}"
         if stage == "zoom_measured":
             equation = (f"applied {result['appliedOffsetS']*1e6:+.3f} µs + "
                         f"correction {result['correctionS']*1e6:+.3f} µs = "
@@ -5227,6 +5304,7 @@ class ScanImageControlWidget(QWidget):
         exp_id: str | None = None,
         zoom_first: int | None = None,
         zoom_last: int | None = None,
+        laser_powers=None,
     ) -> dict[str, object]:
         normalized = action.strip().lower()
         if normalized == "reload_configs":
@@ -5281,7 +5359,8 @@ class ScanImageControlWidget(QWidget):
             if zoom_first is None or zoom_last is None:
                 raise ValueError("raster_calibrate requires integer zoom_first and zoom_last")
             first, last = int(zoom_first), int(zoom_last)
-            self._spawn_action(path_name, f"calibrate Raster zooms {first}-{last}", lambda name: self._run_raster_calibration_zoom_range(name, first, last))
+            powers = self._calibration_laser_powers(laser_powers)
+            self._spawn_action(path_name, f"calibrate Raster zooms {first}-{last}", lambda name: self._run_raster_calibration_zoom_range(name, first, last, powers))
             return {"started": True}
         raise ValueError(f"Unknown action '{action}'")
 

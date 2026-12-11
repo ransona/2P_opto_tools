@@ -3876,6 +3876,10 @@ class MainWindow(QMainWindow):
             self.raster_widget.open_schema(path)
             self.main_tabs.setCurrentWidget(self.raster_widget)
             return {"schema_path": str(path)}
+        if normalized == 'raster_open_calibration_report':
+            path = Path(str(payload.get('report_path', '')))
+            self.scanimage_control.open_raster_calibration_report(str(payload.get('path_name', 'Raster')), path)
+            return {'report_path': str(path)}
         if normalized in {"raster_capture", "raster_prep", "raster_arm", "raster_trigger", "raster_stop", "raster_status", "raster_reset"}:
             self.raster_widget.action(normalized.removeprefix("raster_"))
             return {"started": True}
@@ -3890,6 +3894,8 @@ class MainWindow(QMainWindow):
             exp_id=str(payload["exp_id"]) if "exp_id" in payload and payload["exp_id"] is not None else None,
             zoom_first=int(payload["zoom_first"]) if payload.get("zoom_first") is not None else None,
             zoom_last=int(payload["zoom_last"]) if payload.get("zoom_last") is not None else None,
+            laser_powers=tuple(payload.get(f'laser{k}_power_pct') for k in (1, 2))
+                if any(f'laser{k}_power_pct' in payload for k in (1, 2)) else None,
         )
 
     def _handle_gui_control_message(self, payload: bytes, address: tuple[str, int]) -> None:
