@@ -5,6 +5,7 @@ import ntpath
 import os
 import shutil
 import tempfile
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -63,13 +64,79 @@ def load_record(path_config, internal):
     return record
 
 
-def save_record(path_config, internal):
+def prepare_import_record(record, path_config, internal):
+    """Explicitly copy a compatible source record into the current identity.
+
+    Normal restoration stays strictly CFG-specific. Only this import step
+    permits another GUI config/path or ScanImage CFG, on the same rig/scanner.
+    """
+    if not isinstance(record, dict) or record.get('version') != 1:
+        raise ValueError('Select a supported GUI scan-phase record')
+    identity = record.get('identity', [])
+    if not isinstance(identity, (list, tuple)) or len(identity) != 3 or identity[0] != path_config.machine_name:
+        raise ValueError('Import requires a phase record from the same rig')
+    saved = record.get('phase', {})
+    if not isinstance(saved, dict):
+        raise ValueError('Phase record has no saved phase table')
+    cfg_identity(saved.get('configFile'))
+    volts, phases = phase_arrays(saved)
+    for key in ('scannerName', 'scannerClass', 'sampleRateHz'):
+        if not saved.get(key) or saved[key] != internal.get(key):
+            raise ValueError(f'Source phase record is incompatible with current ScanImage ({key})')
+    imported = deepcopy(record)
+    imported['importedFrom'] = dict(identity=list(identity), configFile=saved['configFile'],
+                                    savedAt=record.get('savedAt', ''),
+                                    recordPath=record.get('recordPath', ''))
+    imported['identity'] = [path_config.machine_name, path_config.config_name, path_config.name]
+    imported['phase']['configFile'] = internal.get('configFile')
+    imported['phase'].update(mapVoltages=volts.tolist(), mapPhaseS=phases.tolist())
+    validate_record(imported, path_config, internal)
+    return imported
+
+
+def available_phase_records(root, machine_name):
+    """Discover named records across GUI configs without loading any CFG."""
+    records = []
+    for filename in sorted(Path(root).glob('**/scan_phase_records/*.json')):
+        try:
+            record = json.loads(filename.read_text(encoding='utf-8'))
+            if not isinstance(record, dict) or record.get('version') != 1 or not isinstance(record.get('identity'), list) or len(record['identity']) != 3 or record['identity'][0] != machine_name:
+                continue
+            if not isinstance(record.get('phase'), dict):
+                continue
+            cfg_identity(record['phase']['configFile'])
+            phase_arrays(record['phase'])
+            record['recordPath'] = str(filename)
+            records.append(record)
+        except (ValueError, KeyError, TypeError, OSError):
+            continue
+    return sorted(records, key=lambda record: record.get('savedAt', ''), reverse=True)
+
+
+def phase_record_from_file(filename, records):
+    filename = Path(filename)
+    if filename.suffix.lower() == '.cfg':
+        matches = [r for r in records if cfg_identity(r['phase']['configFile']) == cfg_identity(str(filename))]
+        if not matches:
+            raise ValueError('No GUI phase table is saved for this ScanImage CFG. Load it in ScanImage and use '
+                             '“Save current scan phase to GUI config” first; a .cfg alone does not contain the full phase table.')
+        return deepcopy(max(matches, key=lambda r: r.get('savedAt', '')))
+    record = json.loads(filename.read_text(encoding='utf-8'))
+    if not isinstance(record, dict):
+        raise ValueError('Select a GUI scan-phase record')
+    record['recordPath'] = str(filename)
+    return record
+
+
+def save_record(path_config, internal, *, imported_from=None):
     volts, phases = phase_arrays(internal)
     snapshot = {key: internal[key] for key in
                 ("configFile", "scannerName", "scannerClass", "sampleRateHz", "mode")}
     snapshot.update(mapVoltages=volts.tolist(), mapPhaseS=phases.tolist())
     record = dict(version=1, identity=[path_config.machine_name, path_config.config_name, path_config.name],
                   savedAt=datetime.now(timezone.utc).isoformat(), phase=snapshot)
+    if imported_from is not None:
+        record['importedFrom'] = deepcopy(imported_from)
     validate_record(record, path_config, internal)
     path = record_path(path_config, internal["configFile"])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +184,8 @@ def comparison_text(record, internal):
     current = dict(zip(np.atleast_1d(internal.get("mapVoltages", [])),
                        np.atleast_1d(internal.get("mapPhaseS", []))))
     previous = dict(zip(old_v, old_p))
-    lines = [f"GUI record saved: {record['savedAt']}",
+    lines = [f"GUI record saved: {record.get('savedAt', 'unknown')}",
+             f"Source ScanImage CFG: {record.get('importedFrom', {}).get('configFile', saved['configFile'])}",
              f"Lookup mode: GUI={saved['mode']}; ScanImage={internal.get('mode', 'unknown')}",
              "Voltage (V) | GUI phase (µs) | ScanImage phase (µs) | Difference (µs)"]
     for voltage in sorted(set(previous) | set(current)):

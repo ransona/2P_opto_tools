@@ -129,12 +129,27 @@ classdef PhotoStimVolumeController < handle
             obj.simulatedTTLSent=false;
             previewTiming = capturePhotoStimVolumeTiming(obj.hSI,obj.sampleRateHz);
             phaseClock=rasterPhaseCorrectedClock('status');
+            if strcmp(obj.sampleClockMode,'resonanttimebase') && strcmpi(obj.hSI.acqState,'grab')
+                % A Grab started with ScanImage's own button bypasses the
+                % Python queue_grab handshake. Its first sample edge is just
+                % as acquisition-dependent as a remotely started Grab.
+                % Verify the clock/start gate before any pattern power is
+                % applied, rather than silently using the raw sample clock.
+                if ~phaseClock.enabled
+                    rasterPhaseCorrectedClock('enable');
+                    phaseClock=rasterPhaseCorrectedClock('status');
+                end
+            end
             if phaseClock.enabled
                 assert(strcmpi(obj.hSI.acqState,'grab'), ...
                     'Clock phase correction requires PREP during Grab, after scanner startup.');
                 if ~phaseClock.ready || ~isfield(phaseClock.verification,'startClockAdvanceTicks')
+                    fprintf('Raster playback: synchronizing clock and start gate for this Grab...\n');
                     calibrateRasterClockPhase();
                     phaseClock=rasterPhaseCorrectedClock('status');
+                    fprintf('Raster playback: synchronized; start margin %.0f ns, advance %d sample(s).\n', ...
+                        phaseClock.verification.startMarginMinS*1e9, ...
+                        phaseClock.verification.startClockAdvanceTicks);
                 end
                 assert(phaseClock.ready,'Corrected sample clock has not been verified.');
                 assert(strcmp(obj.sampleClockMode,'resonanttimebase'), ...

@@ -72,7 +72,8 @@ from .raster_phase_fit import ScanImagePhaseFitDialog
 from .raster_calibration_view import RasterZoomCalibrationDialog
 from .raster_calibration_search import parity_metrics, search_zoom, validate_capture_context
 from .scan_phase_records import (cfg_identity, load_record, save_record,
-                                 validate_record, lookup_phases, comparison_text)
+                                 validate_record, lookup_phases, comparison_text, prepare_import_record)
+from .scan_phase_import import ScanPhaseImportDialog
 from .raster_protocol import (
     load_raster_calibration_offsets,
     load_raster_trigger_settings,
@@ -1097,9 +1098,13 @@ class ScanImageControlWidget(QWidget):
                                                             acquiring=runtime.status == "acquiring")
             else:
                 self._sync_raster_calibration_offsets(runtime)
-                result = raster_result(runtime.session.eval(
+                lines = runtime.session.eval(
                     raster_command(action, design, duration),
-                    timeout_s=runtime.path_config.command_timeout_s))
+                    timeout_s=runtime.path_config.command_timeout_s)
+                for line in lines:
+                    if line.startswith('Raster playback:'):
+                        self.signals.log_message.emit(f'[{path_name}] {line}')
+                result = raster_result(lines)
             self.raster_result_ready.emit(path_name, action, result)
             self.signals.log_message.emit(
                 f"[{path_name}] raster {action}: {self._compact_raster_status(result)}"
@@ -2085,6 +2090,11 @@ class ScanImageControlWidget(QWidget):
         record_buttons.addWidget(save_phase)
         record_buttons.addWidget(restore_phase)
         layout.addLayout(record_buttons)
+        import_phase = QPushButton('Load scan phase from another config…')
+        import_phase.setEnabled(bool(internal.get('configFile') and internal.get('scannerName') and
+                                     internal.get('sampleRateHz') and 'MROI' not in internal.get('error', '')))
+        import_phase.clicked.connect(lambda: self._open_scan_phase_import(path_name, internal))
+        layout.addWidget(import_phase)
         record_feedback = QLabel(data.get("message", ""))
         record_feedback.setWordWrap(True)
         layout.addWidget(record_feedback)
@@ -2131,8 +2141,9 @@ class ScanImageControlWidget(QWidget):
                     raise MatlabSessionError("Loaded ScanImage CFG changed; reopen the phase plot")
                 target = save_record(runtime.path_config, current)
                 message = f"GUI scan-phase record saved to {target}"
-            elif action == "restore":
-                phase = validate_record(record, runtime.path_config, displayed)
+            elif action in {"restore", "import"}:
+                prepared = prepare_import_record(record, runtime.path_config, displayed) if action == 'import' else record
+                phase = validate_record(prepared, runtime.path_config, displayed)
                 payload = matlab_string(json.dumps(dict(saved=phase, expected=displayed), allow_nan=False))
                 with runtime.lock:
                     lines = runtime.session.eval(
@@ -2144,13 +2155,49 @@ class ScanImageControlWidget(QWidget):
                 if result is None:
                     raise MatlabSessionError("Phase restoration was not confirmed; refresh before retrying")
                 message = f"GUI phase record applied and saved in ScanImage. Previous table backup: {result['backupPath']}"
+                if action == 'import':
+                    try:
+                        target = save_record(runtime.path_config, phase, imported_from=prepared['importedFrom'])
+                    except Exception as save_error:
+                        # The GUI record is part of the transfer: if its save
+                        # fails, restore the original target phase table too.
+                        expected_import = dict(displayed, mapVoltages=phase['mapVoltages'],
+                                               mapPhaseS=phase['mapPhaseS'], mode=phase['mode'])
+                        rollback = matlab_string(json.dumps(dict(saved=displayed, expected=expected_import), allow_nan=False))
+                        try:
+                            with runtime.lock:
+                                runtime.session.eval(
+                                    f"restoreRasterPhaseRecord({runtime.path_config.hsi_variable},jsondecode({rollback}));",
+                                    timeout_s=runtime.path_config.command_timeout_s)
+                        except Exception as restore_error:
+                            raise MatlabSessionError(f'Could not save imported GUI record or restore the previous map. '
+                                f"Backup: {result['backupPath']}. {restore_error}") from save_error
+                        raise MatlabSessionError(f'Could not save imported GUI record; previous phase table restored: {save_error}') from save_error
+                    message = (f"Imported scan phase from {prepared['importedFrom']['configFile']} into {phase['configFile']}. "
+                               f"Target GUI record: {target}. Previous table backup: {result['backupPath']}")
             else:
                 raise ValueError("Unknown scan-phase record action")
-            self.raster_phase_record_ready.emit(path_name, {"message": message})
+            self.raster_phase_record_ready.emit(path_name, {"message": message, "action": action})
             self._read_raster_phase_offsets(path_name, message)
         except Exception as exc:
-            self.raster_phase_record_ready.emit(path_name, {"error": str(exc)})
+            self.raster_phase_record_ready.emit(path_name, {"error": str(exc), "action": action})
             raise
+
+    def _open_scan_phase_import(self, path_name, internal):
+        existing = getattr(self, '_scan_phase_import_dialog', None)
+        if existing is not None:
+            try:
+                if existing.busy:
+                    existing.show(); existing.raise_(); return
+                existing.close()
+            except RuntimeError:
+                pass  # Qt may already have deleted the closed dialog.
+        root = get_config_root_setting()
+        if root is None:
+            root = self._runtimes[path_name].path_config.directory.parent.parent
+        dialog = ScanPhaseImportDialog(self, path_name, internal, root)
+        dialog.show(); dialog.raise_(); dialog.activateWindow()
+        self._scan_phase_import_dialog = dialog
 
     def _open_scanimage_phase_fit(self, path_name, internal):
         existing = getattr(self, "_raster_phase_fit_dialog", None)

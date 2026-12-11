@@ -9,6 +9,34 @@ binding, electrical phase correction and playback-start compensation.
 
 ## Operational entry points
 
+### Manual Grab after Abort
+
+PREP now enables/verifies the corrected resonant clock and start gate during
+Grab even when acquisition was started directly in ScanImage. Previously only
+Python's `queue_grab` enabled this handshake; manual Grab could silently use
+the raw clock, whose phase changes on restart. The acquisition-state listener
+invalidates verification on Abort/next Grab. PAT therefore synchronizes once
+for each new Grab and reuses the verified clock within that acquisition.
+It does not rebind the schema or change saved optical calibration offsets.
+Synchronization failures prevent preparation/arming and precede pattern power
+application. The explicit rig regression script is
+`scripts/test_raster_abort_restart.py` (0% laser 1 / 6% laser 2; idle rig only).
+
+### Copying internal ScanImage phase tables between configurations
+
+In **Raster DAQ config → Phase offsets**, use **Load scan phase from another
+config…**. Select a GUI-saved source table, preview it against the current
+table, then apply. Imports require the same rig, scanner name/class and clock.
+The guarded MATLAB restore checks that the target CFG and current phase table
+still match the preview, requires idle acquisition, and backs up the old table.
+The import saves a separate target-specific GUI record with source provenance;
+the source record and raster pattern timing offsets are unchanged. If saving
+the target GUI record fails, the original ScanImage table is restored.
+
+Browse accepts saved phase-record JSON files or a source `.cfg` with an
+associated GUI phase record. A ScanImage `.cfg` alone does not contain its full
+voltage/phase table: save the source phase table to the GUI configuration first.
+
 - Python GUI: Raster Schema tab in `src/opto_schema_gui/raster_widget.py`.
 - Python-to-MATLAB command dispatch: `raster.py`, `scanimage_control.py`, and
   `matlab/raster/optoRasterCommand.m`.
