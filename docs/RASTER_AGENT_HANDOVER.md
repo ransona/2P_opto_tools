@@ -11,6 +11,23 @@ binding, electrical phase correction and playback-start compensation.
 
 ### Manual Grab after Abort
 
+Electrical startup margin adjustment must check every measured pulse before
+accepting a batch. A centered median with an unsafe outlier used to end the
+adjustment loop and then immediately fail READY. The loop now retries up to
+six batches within the same Grab, retaining a centered delay on an isolated
+outlier batch. A phase cluster split across zero/one clock period is steered
+using circular phase: its ordinary median can incorrectly look centered.
+Incomplete probe batches also retry, but can never verify READY. The strict
+200 ns limits remain; persistent failures still withhold
+READY. `START_MARGIN` diagnostics report each batch's delay/median/range, and
+startup feedback includes the number of attempts. Offline tests
+`test_raster_start_margin` and `test_raster_start_margin_workflow` exercise
+recovery, persistent rejection, and task cleanup without touching hardware.
+`scripts/test_raster_grab_startup.py` explicitly tests repeated electrical
+startup on an idle rig with laser powers zero, logging disabled, and settings
+restored in cleanup. It records handshake timings and rejected margin batches
+under `V:\temp\raster_scan_calib\startup_retry_*`.
+
 PREP now enables/verifies the corrected resonant clock and start gate during
 Grab even when acquisition was started directly in ScanImage. Previously only
 Python's `queue_grab` enabled this handshake; manual Grab could silently use

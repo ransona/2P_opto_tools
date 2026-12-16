@@ -64,7 +64,7 @@ result.volumeToClockMedianS=median(vg.seconds);
 gate=[];
 gateCleanup=[];
 gateDelay=100e-9;
-for k=1:4
+for k=1:6
     clear gateCleanup;
     gate=dabs.ni.daqmx.Task('Opto_StartMarginProbe');
     % Capture this handle by value. A nested cleanup that accesses the parent
@@ -79,16 +79,38 @@ for k=1:4
     rasterClockPhaseProbe('prepare','/PXI1Slot4/Ctr2InternalOutput','/PXI1Slot4/PXI_Trig7',8);
     rasterClockPhaseProbe('start'); gate.start();
     gm=rasterClockPhaseProbe('read');
-    assert(gm.count==8,'Incomplete start-pulse-to-clock measurement.');
-    gap=median(gm.seconds);
-    if abs(gap-periodS/2)<=30e-9, break; end
-    if k==4, break; end % Retain the delay actually measured on the last trial.
-    gateDelay=gateDelay+gap-periodS/2;
-    if gateDelay<20e-9, gateDelay=gateDelay+periodS; end
-    gateDelay=round(gateDelay/10e-9)*10e-9;
+    if gm.count~=8 || numel(gm.seconds)~=8 || any(~isfinite(gm.seconds))
+        fprintf('START_MARGIN attempt=%d delay=%.0f ns rejected: incomplete batch (%d/8 pulses)\n', ...
+            k,gateDelay*1e9,gm.count);
+        assert(k<6,'Incomplete start-pulse-to-clock measurement after %d attempts (%d/8 pulses).',k,gm.count);
+        % Coincident edges can leave a two-edge interval unmeasured. Use
+        % partial data only to move the probe away from that edge; never
+        % accept it as verification. With no intervals, try a quarter tick.
+        usable=double(gm.seconds(isfinite(gm.seconds)));
+        if isempty(usable), adjustment=periodS/4; else, adjustment=median(usable)-periodS/2; end
+        gateDelay=max(20e-9,round((mod(gateDelay+adjustment-20e-9,periodS)+20e-9)/10e-9)*10e-9);
+        continue;
+    end
+    margin=rasterStartMarginDecision(gm.seconds,periodS,gateDelay);
+    gap=margin.medianS;
+    fprintf('START_MARGIN attempt=%d delay=%.0f ns median=%.0f ns range=[%.0f,%.0f] ns safe=%d\n', ...
+        k,gateDelay*1e9,gap*1e9,margin.minS*1e9,margin.maxS*1e9,margin.safe);
+    if margin.wrapped
+        fprintf('START_MARGIN wrapped edge cluster: phase=%.0f ns; adjusting delay\n',margin.steeringGapS*1e9);
+    end
+    % A centered median alone is insufficient: one pulse may still fall
+    % next to a clock edge. Remeasure that batch before withholding READY.
+    % A centered but unsafe batch keeps its delay; moving a correctly
+    % centered gate in response to an outlier would make alignment worse.
+    if margin.accept, break; end
+    if k==6, break; end % Retain the delay actually measured on the last trial.
+    gateDelay=margin.nextDelayS;
 end
-assert(all(gm.seconds>200e-9 & gm.seconds<periodS-200e-9), ...
-    'Playback start pulse is too close to a sample edge.');
+assert(margin.safe, ...
+    ['Playback start pulse is too close to a sample edge after %d measurements. ' ...
+     'Delay %.0f ns; measured range [%.0f,%.0f] ns; required (200,%.0f) ns.'], ...
+    k,gateDelay*1e9,margin.minS*1e9,margin.maxS*1e9,(periodS-200e-9)*1e9);
+result.startMarginMeasurementAttempts=k;
 % These intervals are measured on successive volume edges. Repeat the
 % measurements if phase drift makes their first combined estimate ambiguous;
 % never relax the timing tolerance or restart Grab/stimulation as a retry.

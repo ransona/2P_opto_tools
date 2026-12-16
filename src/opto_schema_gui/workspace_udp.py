@@ -121,7 +121,8 @@ class UdpWorkspace:
             (f"Raster calibration 2/2 PLAYBACK START: programmed delay={result['startGateDelayS']*1e9:.0f} ns, "
              f"measured margin={result['startMarginMedianS']*1e9:.0f} ns "
              f"(min={result['startMarginMinS']*1e9:.0f}, max={result['startMarginMaxS']*1e9:.0f} ns), "
-             f"buffer advance={result['startClockAdvanceTicks']:.0f} ticks")]
+             f"buffer advance={result['startClockAdvanceTicks']:.0f} ticks; "
+             f"margin measurement attempts={result.get('startMarginMeasurementAttempts', 1)}")]
         for line in summaries:
             feedback(line)
         return summaries
